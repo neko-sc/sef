@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - .github/**
+      - .editorconfig
+      - LICENSE
+      - README.md
+      - RFC.md
+      - go/**
+      - kotlin/**
+      - lefthook.yml
+      - tests/**
+      - ts/**
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'arc-runner-set' }}
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
+      - name: Check shared vectors
+        run: cmp testdata/vectors.json ../tests/vectors.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3"
+
+      - name: Check vector generation
+        working-directory: tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/sef-vectors"
+          cp generate.py "$RUNNER_TEMP/sef-vectors/generate.py"
+          python3 "$RUNNER_TEMP/sef-vectors/generate.py"
+          diff -u vectors.json "$RUNNER_TEMP/sef-vectors/vectors.json"
+
+      - name: Check 32-bit build
+        run: GOARCH=386 go build ./... && GOARCH=386 go vet ./...
+
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.1
+          working-directory: go
+
+      - name: Test
+        run: go test ./...
+
+  ts:
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'arc-runner-set' }}
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ts/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+
+  kotlin:
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'arc-runner-set' }}
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+
+      - run: ./gradlew check

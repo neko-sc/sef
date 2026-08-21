@@ -1,0 +1,56 @@
+{
+	"name": "@neko-sc/sef",
+	"version": "0.1.0",
+	"description": "SEF Encoding Format for TypeScript",
+	"license": "MIT",
+	"homepage": "https://github.com/neko-sc/sef/tree/main/ts",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/neko-sc/sef.git",
+		"directory": "ts"
+	},
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"files": [
+		"dist"
+	],
+	"engines": {
+		"node": ">=24"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"@neko-sc/time": "^0.1.0",
+		"@neko-sc/uuid": "^0.1.0"
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+		"typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.type-tests.json",
+		"lint": "eslint .",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"test": "vitest run",
+		"bench": "vitest bench --run"
+	},
+	"devDependencies": {
+		"@eslint/js": "^10.0.1",
+		"@neko-sc/time": "^0.1.0",
+		"@neko-sc/uuid": "^0.1.0",
+		"@ianvs/prettier-plugin-sort-imports": "^4.7.1",
+		"@types/node": "^24.13.3",
+		"eslint": "^10.8.1",
+		"eslint-config-prettier": "^10.1.8",
+		"prettier": "^3.9.6",
+		"typescript": "^7.0.2",
+		"typescript-eslint": "^8.67.0",
+		"vitest": "^4.1.11"
+	}
+}

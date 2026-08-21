@@ -1,0 +1,18 @@
+pre-commit:
+  parallel: true
+  jobs:
+    - name: go
+      glob: '{go/**/*.go,go/go.mod,go/go.sum,go/.golangci.yml,tests/vectors.json}'
+      run: 'cd go && test -z "$(gofmt -l .)" && golangci-lint run && go test ./...'
+    - name: ts-format-check
+      glob: '{ts/**/*.{ts,js,cjs,json,md},tests/vectors.json}'
+      run: 'cd ts && pnpm format:check'
+    - name: ts-lint
+      glob: '{ts/**/*.{ts,js,cjs},tests/vectors.json}'
+      run: 'cd ts && pnpm lint'
+    - name: ts-check
+      glob: '{ts/**,tests/vectors.json}'
+      run: 'cd ts && pnpm typecheck && pnpm test'
+    - name: kotlin
+      glob: '{kotlin/**/*.kt,kotlin/**/*.kts,kotlin/**/*.gradle.kts,kotlin/gradle/wrapper/gradle-wrapper.{properties,jar},kotlin/gradlew,kotlin/gradlew.bat,tests/vectors.json}'
+      run: 'cd kotlin && ./gradlew check'

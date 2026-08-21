@@ -1,0 +1,1720 @@
+{
+  "format": "SEF conformance test vectors",
+  "revision": 1,
+  "valid": [
+    {
+      "name": "bool-false",
+      "description": "bool false",
+      "value": {
+        "type": "bool",
+        "value": false
+      },
+      "hex": "01 00"
+    },
+    {
+      "name": "bool-true",
+      "description": "bool true",
+      "value": {
+        "type": "bool",
+        "value": true
+      },
+      "hex": "01 01"
+    },
+    {
+      "name": "uint8-zero",
+      "description": "uint8 0",
+      "value": {
+        "type": "uint8",
+        "value": "0"
+      },
+      "hex": "10 00"
+    },
+    {
+      "name": "uint8-max",
+      "description": "uint8 255",
+      "value": {
+        "type": "uint8",
+        "value": "255"
+      },
+      "hex": "10 FF"
+    },
+    {
+      "name": "uint16-4660",
+      "description": "uint16 0x1234 — little-endian payload",
+      "value": {
+        "type": "uint16",
+        "value": "4660"
+      },
+      "hex": "11 34 12"
+    },
+    {
+      "name": "uint32-1000",
+      "description": "uint32 1000",
+      "value": {
+        "type": "uint32",
+        "value": "1000"
+      },
+      "hex": "12 E8 03 00 00"
+    },
+    {
+      "name": "uint64-max",
+      "description": "uint64 2^64-1",
+      "value": {
+        "type": "uint64",
+        "value": "18446744073709551615"
+      },
+      "hex": "13 FF FF FF FF FF FF FF FF"
+    },
+    {
+      "name": "int8-neg1",
+      "description": "int8 -1",
+      "value": {
+        "type": "int8",
+        "value": "-1"
+      },
+      "hex": "18 FF"
+    },
+    {
+      "name": "int32-neg2",
+      "description": "int32 -2 — two's complement, little-endian",
+      "value": {
+        "type": "int32",
+        "value": "-2"
+      },
+      "hex": "1A FE FF FF FF"
+    },
+    {
+      "name": "int64-min",
+      "description": "int64 minimum",
+      "value": {
+        "type": "int64",
+        "value": "-9223372036854775808"
+      },
+      "hex": "1B 00 00 00 00 00 00 00 80"
+    },
+    {
+      "name": "float32-1.5",
+      "description": "float32 1.5",
+      "value": {
+        "type": "float32",
+        "bits": "3FC00000"
+      },
+      "hex": "20 00 00 C0 3F"
+    },
+    {
+      "name": "float32-pos-inf",
+      "description": "float32 +Inf",
+      "value": {
+        "type": "float32",
+        "bits": "7F800000"
+      },
+      "hex": "20 00 00 80 7F"
+    },
+    {
+      "name": "float32-neg-inf",
+      "description": "float32 -Inf",
+      "value": {
+        "type": "float32",
+        "bits": "FF800000"
+      },
+      "hex": "20 00 00 80 FF"
+    },
+    {
+      "name": "float32-nan",
+      "description": "float32 canonical NaN",
+      "value": {
+        "type": "float32",
+        "bits": "7FC00000"
+      },
+      "hex": "20 00 00 C0 7F"
+    },
+    {
+      "name": "float64-3.14",
+      "description": "float64 3.14",
+      "value": {
+        "type": "float64",
+        "bits": "40091EB851EB851F"
+      },
+      "hex": "21 1F 85 EB 51 B8 1E 09 40"
+    },
+    {
+      "name": "float64-zero",
+      "description": "float64 +0 (the only encodable zero)",
+      "value": {
+        "type": "float64",
+        "bits": "0000000000000000"
+      },
+      "hex": "21 00 00 00 00 00 00 00 00"
+    },
+    {
+      "name": "float64-nan",
+      "description": "float64 canonical NaN",
+      "value": {
+        "type": "float64",
+        "bits": "7FF8000000000000"
+      },
+      "hex": "21 00 00 00 00 00 00 F8 7F"
+    },
+    {
+      "name": "string-empty",
+      "description": "empty string",
+      "value": {
+        "type": "string",
+        "value": ""
+      },
+      "hex": "31 00"
+    },
+    {
+      "name": "string-hello",
+      "description": "string \"hello\"",
+      "value": {
+        "type": "string",
+        "value": "hello"
+      },
+      "hex": "31 05 68 65 6C 6C 6F"
+    },
+    {
+      "name": "string-multibyte",
+      "description": "string \"世\" — 3-byte UTF-8 sequence, length counts octets",
+      "value": {
+        "type": "string",
+        "value": "世"
+      },
+      "hex": "31 03 E4 B8 96"
+    },
+    {
+      "name": "string-length-127",
+      "description": "string of 127 bytes — largest 1-byte VLQ length",
+      "value": {
+        "type": "string",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "hex": "31 7F 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61"
+    },
+    {
+      "name": "string-length-128",
+      "description": "string of 128 bytes — smallest 2-byte VLQ length",
+      "value": {
+        "type": "string",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "hex": "31 80 00 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61"
+    },
+    {
+      "name": "bytes-empty",
+      "description": "empty bytes",
+      "value": {
+        "type": "bytes",
+        "value_hex": ""
+      },
+      "hex": "30 00"
+    },
+    {
+      "name": "bytes-deadbe",
+      "description": "bytes DE AD BE",
+      "value": {
+        "type": "bytes",
+        "value_hex": "DEADBE"
+      },
+      "hex": "30 03 DE AD BE"
+    },
+    {
+      "name": "option-uint32-some",
+      "description": "option(uint32, Some(42))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "uint32"
+        },
+        "value": {
+          "type": "uint32",
+          "value": "42"
+        }
+      },
+      "hex": "03 12 01 2A 00 00 00"
+    },
+    {
+      "name": "option-uint32-none",
+      "description": "option(uint32, None)",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "uint32"
+        },
+        "value": null
+      },
+      "hex": "03 12 00"
+    },
+    {
+      "name": "option-nested-some-some",
+      "description": "option(option(uint32), Some(Some(42)))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          }
+        },
+        "value": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          },
+          "value": {
+            "type": "uint32",
+            "value": "42"
+          }
+        }
+      },
+      "hex": "03 03 12 01 01 2A 00 00 00"
+    },
+    {
+      "name": "option-nested-some-none",
+      "description": "option(option(uint32), Some(None))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          }
+        },
+        "value": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          },
+          "value": null
+        }
+      },
+      "hex": "03 03 12 01 00"
+    },
+    {
+      "name": "option-nested-none",
+      "description": "option(option(uint32), None)",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          }
+        },
+        "value": null
+      },
+      "hex": "03 03 12 00"
+    },
+    {
+      "name": "option-uuid-none",
+      "description": "option(uuid, None) — tag type byte as inner descriptor",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "uuid"
+        },
+        "value": null
+      },
+      "hex": "03 C2 00"
+    },
+    {
+      "name": "array-uint32-empty",
+      "description": "array(uint32, []) — descriptor present, count 0",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "uint32"
+        },
+        "elements": []
+      },
+      "hex": "40 12 00"
+    },
+    {
+      "name": "array-uint32",
+      "description": "array(uint32, [1, 2, 3])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "uint32"
+        },
+        "elements": [
+          {
+            "type": "uint32",
+            "value": "1"
+          },
+          {
+            "type": "uint32",
+            "value": "2"
+          },
+          {
+            "type": "uint32",
+            "value": "3"
+          }
+        ]
+      },
+      "hex": "40 12 03 01 00 00 00 02 00 00 00 03 00 00 00"
+    },
+    {
+      "name": "array-option-uint32",
+      "description": "array(option(uint32), [Some(42), None, Some(7)])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint32"
+          }
+        },
+        "elements": [
+          {
+            "type": "option",
+            "inner_type": {
+              "type": "uint32"
+            },
+            "value": {
+              "type": "uint32",
+              "value": "42"
+            }
+          },
+          {
+            "type": "option",
+            "inner_type": {
+              "type": "uint32"
+            },
+            "value": null
+          },
+          {
+            "type": "option",
+            "inner_type": {
+              "type": "uint32"
+            },
+            "value": {
+              "type": "uint32",
+              "value": "7"
+            }
+          }
+        ]
+      },
+      "hex": "40 03 12 03 01 2A 00 00 00 00 01 07 00 00 00"
+    },
+    {
+      "name": "array-option-uint8",
+      "description": "array(option(uint8), [Some(42), None]) — option(uint8) elements are valid; only a bare uint8 element descriptor is prohibited",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "option",
+          "inner_type": {
+            "type": "uint8"
+          }
+        },
+        "elements": [
+          {
+            "type": "option",
+            "inner_type": {
+              "type": "uint8"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "42"
+            }
+          },
+          {
+            "type": "option",
+            "inner_type": {
+              "type": "uint8"
+            },
+            "value": null
+          }
+        ]
+      },
+      "hex": "40 03 10 02 01 2A 00"
+    },
+    {
+      "name": "array-string",
+      "description": "array(string, [\"hi\", \"bye\"])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "string"
+        },
+        "elements": [
+          {
+            "type": "string",
+            "value": "hi"
+          },
+          {
+            "type": "string",
+            "value": "bye"
+          }
+        ]
+      },
+      "hex": "40 31 02 02 68 69 03 62 79 65"
+    },
+    {
+      "name": "array-bytes",
+      "description": "array(bytes, [[01 02], [03]])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "bytes"
+        },
+        "elements": [
+          {
+            "type": "bytes",
+            "value_hex": "0102"
+          },
+          {
+            "type": "bytes",
+            "value_hex": "03"
+          }
+        ]
+      },
+      "hex": "40 30 02 02 01 02 01 03"
+    },
+    {
+      "name": "array-bool",
+      "description": "array(bool, [true, false])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "bool"
+        },
+        "elements": [
+          {
+            "type": "bool",
+            "value": true
+          },
+          {
+            "type": "bool",
+            "value": false
+          }
+        ]
+      },
+      "hex": "40 01 02 01 00"
+    },
+    {
+      "name": "array-any",
+      "description": "array(any, [uint8(1), \"x\"]) — elements are full self-describing values",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "any"
+        },
+        "elements": [
+          {
+            "type": "uint8",
+            "value": "1"
+          },
+          {
+            "type": "string",
+            "value": "x"
+          }
+        ]
+      },
+      "hex": "40 02 02 10 01 31 01 78"
+    },
+    {
+      "name": "array-any-empty",
+      "description": "array(any, []) — valid; array(any) and array(T) are distinct declared types even when element types would coincide",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "any"
+        },
+        "elements": []
+      },
+      "hex": "40 02 00"
+    },
+    {
+      "name": "array-any-homogeneous",
+      "description": "array(any, [uint8(1), uint8(2)]) — elements sharing one type are valid in an any array (RFC 5.2)",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "any"
+        },
+        "elements": [
+          {
+            "type": "uint8",
+            "value": "1"
+          },
+          {
+            "type": "uint8",
+            "value": "2"
+          }
+        ]
+      },
+      "hex": "40 02 02 10 01 10 02"
+    },
+    {
+      "name": "array-nested",
+      "description": "array(array(uint16), [[1], [2, 3]])",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "array",
+          "element_type": {
+            "type": "uint16"
+          }
+        },
+        "elements": [
+          {
+            "type": "array",
+            "element_type": {
+              "type": "uint16"
+            },
+            "elements": [
+              {
+                "type": "uint16",
+                "value": "1"
+              }
+            ]
+          },
+          {
+            "type": "array",
+            "element_type": {
+              "type": "uint16"
+            },
+            "elements": [
+              {
+                "type": "uint16",
+                "value": "2"
+              },
+              {
+                "type": "uint16",
+                "value": "3"
+              }
+            ]
+          }
+        ]
+      },
+      "hex": "40 40 11 02 01 01 00 02 02 00 03 00"
+    },
+    {
+      "name": "array-timestamp",
+      "description": "array(timestamp, [epoch]) — tag as element descriptor",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "timestamp"
+        },
+        "elements": [
+          {
+            "type": "timestamp",
+            "seconds": "0",
+            "nanoseconds": 0
+          }
+        ]
+      },
+      "hex": "40 C0 01 00 00 00 00 00 00 00 00 00 00 00 00"
+    },
+    {
+      "name": "map-empty",
+      "description": "empty map",
+      "value": {
+        "type": "map",
+        "entries": []
+      },
+      "hex": "41 00"
+    },
+    {
+      "name": "map-single",
+      "description": "map {\"a\": uint8(1)}",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "string",
+              "value": "a"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          }
+        ]
+      },
+      "hex": "41 01 31 01 61 10 01"
+    },
+    {
+      "name": "map-key-grouping-shortlex",
+      "description": "map {uint8(2): true, \"z\": true, \"ab\": true} — keys group by type byte (0x10 < 0x31), then strings sort shortlex (\"z\" before \"ab\")",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "uint8",
+              "value": "2"
+            },
+            "value": {
+              "type": "bool",
+              "value": true
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": "z"
+            },
+            "value": {
+              "type": "bool",
+              "value": true
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": "ab"
+            },
+            "value": {
+              "type": "bool",
+              "value": true
+            }
+          }
+        ]
+      },
+      "hex": "41 03 10 02 01 01 31 01 7A 01 01 31 02 61 62 01 01"
+    },
+    {
+      "name": "map-le-integer-keys",
+      "description": "map {uint16(256): uint8(0), uint16(1): uint8(1)} — little-endian byte order puts 256 (00 01) before 1 (01 00); integer keys are not in numeric order",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "uint16",
+              "value": "256"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "0"
+            }
+          },
+          {
+            "key": {
+              "type": "uint16",
+              "value": "1"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          }
+        ]
+      },
+      "hex": "41 02 11 00 01 10 00 11 01 00 10 01"
+    },
+    {
+      "name": "map-bytes-string-keys",
+      "description": "map {bytes[FF]: false, \"\": true} — bytes keys (0x30) sort before string keys (0x31)",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "bytes",
+              "value_hex": "FF"
+            },
+            "value": {
+              "type": "bool",
+              "value": false
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": ""
+            },
+            "value": {
+              "type": "bool",
+              "value": true
+            }
+          }
+        ]
+      },
+      "hex": "41 02 30 01 FF 01 00 31 00 01 01"
+    },
+    {
+      "name": "timestamp",
+      "description": "timestamp(1719100800, 0)",
+      "value": {
+        "type": "timestamp",
+        "seconds": "1719100800",
+        "nanoseconds": 0
+      },
+      "hex": "C0 80 65 77 66 00 00 00 00 00 00 00 00"
+    },
+    {
+      "name": "timestamp-negative",
+      "description": "timestamp(-1, 999999999) — nanoseconds stay non-negative for pre-epoch instants",
+      "value": {
+        "type": "timestamp",
+        "seconds": "-1",
+        "nanoseconds": 999999999
+      },
+      "hex": "C0 FF FF FF FF FF FF FF FF FF C9 9A 3B"
+    },
+    {
+      "name": "duration",
+      "description": "duration(1500000000) — 1.5 s",
+      "value": {
+        "type": "duration",
+        "nanoseconds": "1500000000"
+      },
+      "hex": "C1 00 2F 68 59 00 00 00 00"
+    },
+    {
+      "name": "duration-negative",
+      "description": "duration(-1)",
+      "value": {
+        "type": "duration",
+        "nanoseconds": "-1"
+      },
+      "hex": "C1 FF FF FF FF FF FF FF FF"
+    },
+    {
+      "name": "uuid",
+      "description": "uuid 550e8400-e29b-41d4-a716-446655440000",
+      "value": {
+        "type": "uuid",
+        "value_hex": "550E8400E29B41D4A716446655440000"
+      },
+      "hex": "C2 55 0E 84 00 E2 9B 41 D4 A7 16 44 66 55 44 00 00"
+    },
+    {
+      "name": "float32-min-subnormal",
+      "description": "float32 minimum positive subnormal",
+      "value": {
+        "type": "float32",
+        "bits": "00000001"
+      },
+      "hex": "20 01 00 00 00"
+    },
+    {
+      "name": "float64-pos-inf",
+      "description": "float64 +Inf",
+      "value": {
+        "type": "float64",
+        "bits": "7FF0000000000000"
+      },
+      "hex": "21 00 00 00 00 00 00 F0 7F"
+    },
+    {
+      "name": "float64-neg-inf",
+      "description": "float64 -Inf",
+      "value": {
+        "type": "float64",
+        "bits": "FFF0000000000000"
+      },
+      "hex": "21 00 00 00 00 00 00 F0 FF"
+    },
+    {
+      "name": "float64-min-subnormal",
+      "description": "float64 minimum positive subnormal",
+      "value": {
+        "type": "float64",
+        "bits": "0000000000000001"
+      },
+      "hex": "21 01 00 00 00 00 00 00 00"
+    },
+    {
+      "name": "option-array-int8",
+      "description": "option(array(int8), Some([1, -1]))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "array",
+          "element_type": {
+            "type": "int8"
+          }
+        },
+        "value": {
+          "type": "array",
+          "element_type": {
+            "type": "int8"
+          },
+          "elements": [
+            {
+              "type": "int8",
+              "value": "1"
+            },
+            {
+              "type": "int8",
+              "value": "-1"
+            }
+          ]
+        }
+      },
+      "hex": "03 40 18 01 02 01 FF"
+    },
+    {
+      "name": "option-map",
+      "description": "option(map, Some({\"a\": uint8(1)}))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "map"
+        },
+        "value": {
+          "type": "map",
+          "entries": [
+            {
+              "key": {
+                "type": "string",
+                "value": "a"
+              },
+              "value": {
+                "type": "uint8",
+                "value": "1"
+              }
+            }
+          ]
+        }
+      },
+      "hex": "03 41 01 01 31 01 61 10 01"
+    },
+    {
+      "name": "option-timestamp",
+      "description": "option(timestamp, Some(epoch))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "timestamp"
+        },
+        "value": {
+          "type": "timestamp",
+          "seconds": "0",
+          "nanoseconds": 0
+        }
+      },
+      "hex": "03 C0 01 00 00 00 00 00 00 00 00 00 00 00 00"
+    },
+    {
+      "name": "option-array-any",
+      "description": "option(array(any), Some([uint8(1), \"x\"]))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "array",
+          "element_type": {
+            "type": "any"
+          }
+        },
+        "value": {
+          "type": "array",
+          "element_type": {
+            "type": "any"
+          },
+          "elements": [
+            {
+              "type": "uint8",
+              "value": "1"
+            },
+            {
+              "type": "string",
+              "value": "x"
+            }
+          ]
+        }
+      },
+      "hex": "03 40 02 01 02 10 01 31 01 78"
+    },
+    {
+      "name": "array-any-tagged-nested",
+      "description": "array(any, [uuid, array(int8, [1, -1])]) — tagged and nested self-describing elements",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "any"
+        },
+        "elements": [
+          {
+            "type": "uuid",
+            "value_hex": "550E8400E29B41D4A716446655440000"
+          },
+          {
+            "type": "array",
+            "element_type": {
+              "type": "int8"
+            },
+            "elements": [
+              {
+                "type": "int8",
+                "value": "1"
+              },
+              {
+                "type": "int8",
+                "value": "-1"
+              }
+            ]
+          }
+        ]
+      },
+      "hex": "40 02 02 C2 55 0E 84 00 E2 9B 41 D4 A7 16 44 66 55 44 00 00 40 18 02 01 FF"
+    },
+    {
+      "name": "map-string-nonascii-keys",
+      "description": "map {\"aa\": 1, \"é\": 2, \"世\": 3} — encoded UTF-8 keys sort by their full encoded bytes",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "string",
+              "value": "aa"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": "é"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "2"
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": "世"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "3"
+            }
+          }
+        ]
+      },
+      "hex": "41 03 31 02 61 61 10 01 31 02 C3 A9 10 02 31 03 E4 B8 96 10 03"
+    },
+    {
+      "name": "map-bytes-shortlex",
+      "description": "map {bytes[FF]: 1, bytes[00 00]: 2, bytes[00 FF]: 3} — encoded byte-string keys sort by length then content",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "bytes",
+              "value_hex": "FF"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          },
+          {
+            "key": {
+              "type": "bytes",
+              "value_hex": "0000"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "2"
+            }
+          },
+          {
+            "key": {
+              "type": "bytes",
+              "value_hex": "00FF"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "3"
+            }
+          }
+        ]
+      },
+      "hex": "41 03 30 01 FF 10 01 30 02 00 00 10 02 30 02 00 FF 10 03"
+    },
+    {
+      "name": "map-int64-le-keys",
+      "description": "map int64 keys 0, INT64_MIN, 1, -1 — canonical encoded-byte order follows little-endian payload bytes, not numeric order",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "int64",
+              "value": "0"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "0"
+            }
+          },
+          {
+            "key": {
+              "type": "int64",
+              "value": "-9223372036854775808"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          },
+          {
+            "key": {
+              "type": "int64",
+              "value": "1"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "2"
+            }
+          },
+          {
+            "key": {
+              "type": "int64",
+              "value": "-1"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "3"
+            }
+          }
+        ]
+      },
+      "hex": "41 04 1B 00 00 00 00 00 00 00 00 10 00 1B 00 00 00 00 00 00 00 80 10 01 1B 01 00 00 00 00 00 00 00 10 02 1B FF FF FF FF FF FF FF FF 10 03"
+    },
+    {
+      "name": "timestamp-int64-min",
+      "description": "timestamp(INT64_MIN, 0)",
+      "value": {
+        "type": "timestamp",
+        "seconds": "-9223372036854775808",
+        "nanoseconds": 0
+      },
+      "hex": "C0 00 00 00 00 00 00 00 80 00 00 00 00"
+    },
+    {
+      "name": "timestamp-int64-max",
+      "description": "timestamp(INT64_MAX, 999999999)",
+      "value": {
+        "type": "timestamp",
+        "seconds": "9223372036854775807",
+        "nanoseconds": 999999999
+      },
+      "hex": "C0 FF FF FF FF FF FF FF 7F FF C9 9A 3B"
+    },
+    {
+      "name": "duration-int64-min",
+      "description": "duration(INT64_MIN)",
+      "value": {
+        "type": "duration",
+        "nanoseconds": "-9223372036854775808"
+      },
+      "hex": "C1 00 00 00 00 00 00 00 80"
+    },
+    {
+      "name": "duration-int64-max",
+      "description": "duration(INT64_MAX)",
+      "value": {
+        "type": "duration",
+        "nanoseconds": "9223372036854775807"
+      },
+      "hex": "C1 FF FF FF FF FF FF FF 7F"
+    },
+    {
+      "name": "union-scalar",
+      "description": "union variant \"count\" containing uint32(42)",
+      "value": {
+        "type": "union",
+        "variant": "count",
+        "value": {
+          "type": "uint32",
+          "value": "42"
+        }
+      },
+      "hex": "42 05 63 6F 75 6E 74 12 2A 00 00 00"
+    },
+    {
+      "name": "union-map",
+      "description": "union variant \"record\" containing a map",
+      "value": {
+        "type": "union",
+        "variant": "record",
+        "value": {
+          "type": "map",
+          "entries": [
+            {
+              "key": {
+                "type": "string",
+                "value": "a"
+              },
+              "value": {
+                "type": "uint8",
+                "value": "1"
+              }
+            }
+          ]
+        }
+      },
+      "hex": "42 06 72 65 63 6F 72 64 41 01 31 01 61 10 01"
+    },
+    {
+      "name": "union-nested",
+      "description": "union variant \"outer\" containing union variant \"inner\"",
+      "value": {
+        "type": "union",
+        "variant": "outer",
+        "value": {
+          "type": "union",
+          "variant": "inner",
+          "value": {
+            "type": "uint8",
+            "value": "7"
+          }
+        }
+      },
+      "hex": "42 05 6F 75 74 65 72 42 05 69 6E 6E 65 72 10 07"
+    },
+    {
+      "name": "option-union-some",
+      "description": "option(union, Some(variant \"value\"))",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "union"
+        },
+        "value": {
+          "type": "union",
+          "variant": "value",
+          "value": {
+            "type": "string",
+            "value": "yes"
+          }
+        }
+      },
+      "hex": "03 42 01 05 76 61 6C 75 65 31 03 79 65 73"
+    },
+    {
+      "name": "option-union-none",
+      "description": "option(union, None)",
+      "value": {
+        "type": "option",
+        "inner_type": {
+          "type": "union"
+        },
+        "value": null
+      },
+      "hex": "03 42 00"
+    },
+    {
+      "name": "array-union",
+      "description": "array(union) with scalar, map, and nested variants",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "union"
+        },
+        "elements": [
+          {
+            "type": "union",
+            "variant": "number",
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          },
+          {
+            "type": "union",
+            "variant": "record",
+            "value": {
+              "type": "map",
+              "entries": []
+            }
+          },
+          {
+            "type": "union",
+            "variant": "child",
+            "value": {
+              "type": "union",
+              "variant": "leaf",
+              "value": {
+                "type": "bool",
+                "value": true
+              }
+            }
+          }
+        ]
+      },
+      "hex": "40 42 03 06 6E 75 6D 62 65 72 10 01 06 72 65 63 6F 72 64 41 00 05 63 68 69 6C 64 42 04 6C 65 61 66 01 01"
+    },
+    {
+      "name": "array-any-union",
+      "description": "array(any) containing a union among other self-describing values",
+      "value": {
+        "type": "array",
+        "element_type": {
+          "type": "any"
+        },
+        "elements": [
+          {
+            "type": "uint8",
+            "value": "1"
+          },
+          {
+            "type": "union",
+            "variant": "text",
+            "value": {
+              "type": "string",
+              "value": "hi"
+            }
+          },
+          {
+            "type": "bool",
+            "value": false
+          }
+        ]
+      },
+      "hex": "40 02 03 10 01 42 04 74 65 78 74 31 02 68 69 01 00"
+    },
+    {
+      "name": "union-unicode-variant",
+      "description": "union variant \"你好世\" — name length counts UTF-8 octets",
+      "value": {
+        "type": "union",
+        "variant": "你好世",
+        "value": {
+          "type": "string",
+          "value": "世界"
+        }
+      },
+      "hex": "42 09 E4 BD A0 E5 A5 BD E4 B8 96 31 06 E4 B8 96 E7 95 8C"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty-input",
+      "description": "empty input is not a message",
+      "hex": "",
+      "error": "empty-input"
+    },
+    {
+      "name": "truncated-uint32",
+      "description": "uint32 with 3 payload bytes",
+      "hex": "12 E8 03",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-vlq",
+      "description": "string whose length VLQ never terminates",
+      "hex": "31 80",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-array",
+      "description": "array(uint32) declaring 3 elements, carrying 1",
+      "hex": "40 12 03 01 00 00 00",
+      "error": "truncated"
+    },
+    {
+      "name": "huge-count-no-data",
+      "description": "array(uint32) declaring 2^32-1 elements with no data — decoders MUST NOT preallocate from the count alone (RFC 11.1)",
+      "hex": "40 12 8E FE FE FE 7F",
+      "error": "truncated"
+    },
+    {
+      "name": "trailing-bytes",
+      "description": "bool(true) followed by a stray byte",
+      "hex": "01 01 00",
+      "error": "trailing-bytes"
+    },
+    {
+      "name": "reserved-0x00",
+      "description": "reserved core type byte 0x00",
+      "hex": "00",
+      "error": "reserved-type-byte"
+    },
+    {
+      "name": "reserved-0x42",
+      "description": "reserved core type byte 0x42",
+      "hex": "42",
+      "error": "reserved-type-byte"
+    },
+    {
+      "name": "reserved-0xD0",
+      "description": "reserved extension type byte 0xD0",
+      "hex": "D0",
+      "error": "reserved-type-byte"
+    },
+    {
+      "name": "reserved-in-descriptor",
+      "description": "array element descriptor is reserved byte 0x00",
+      "hex": "40 00 00",
+      "error": "reserved-type-byte"
+    },
+    {
+      "name": "any-as-value",
+      "description": "0x02 (any) as a value type byte",
+      "hex": "02",
+      "error": "any-as-value"
+    },
+    {
+      "name": "array-of-uint8",
+      "description": "descriptor sequence 40 10: array(uint8) — a byte sequence has exactly one representation, bytes",
+      "hex": "40 10 00",
+      "error": "invalid-descriptor"
+    },
+    {
+      "name": "nested-array-of-uint8",
+      "description": "descriptor sequence 40 10 at depth: array(array(uint8))",
+      "hex": "40 40 10 00",
+      "error": "invalid-descriptor"
+    },
+    {
+      "name": "option-of-any",
+      "description": "descriptor sequence 03 02: option(any)",
+      "hex": "03 02 00",
+      "error": "invalid-descriptor"
+    },
+    {
+      "name": "option-of-array-of-uint8",
+      "description": "descriptor sequence 40 10 inside an option descriptor",
+      "hex": "03 40 10 00",
+      "error": "invalid-descriptor"
+    },
+    {
+      "name": "unknown-tag",
+      "description": "tag 3 is not defined in revision 1",
+      "hex": "C3",
+      "error": "unknown-tag"
+    },
+    {
+      "name": "unknown-tag-in-any-array",
+      "description": "unknown tag as an any-array element — rejection propagates",
+      "hex": "40 02 01 C3",
+      "error": "unknown-tag"
+    },
+    {
+      "name": "vlq-exceeds-maximum",
+      "description": "string length VLQ decoding to 4,297,281,664 > 2^32-1",
+      "hex": "31 8F 80 80 80 00",
+      "error": "vlq-maximum"
+    },
+    {
+      "name": "bool-payload-2",
+      "description": "bool payload 0x02",
+      "hex": "01 02",
+      "error": "invalid-bool-payload"
+    },
+    {
+      "name": "presence-byte-2",
+      "description": "option presence byte 0x02",
+      "hex": "03 12 02",
+      "error": "invalid-presence-byte"
+    },
+    {
+      "name": "float32-negative-zero",
+      "description": "float32 -0.0 (bit pattern 80000000)",
+      "hex": "20 00 00 00 80",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "float64-negative-zero",
+      "description": "float64 -0.0 (bit pattern 8000000000000000)",
+      "hex": "21 00 00 00 00 00 00 00 80",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "float32-nan-payload",
+      "description": "float32 NaN with nonzero payload (7FC00001)",
+      "hex": "20 01 00 C0 7F",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "float32-signaling-nan",
+      "description": "float32 signaling NaN (7FA00000)",
+      "hex": "20 00 00 A0 7F",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "float32-negative-nan",
+      "description": "float32 NaN with sign bit set (FFC00000)",
+      "hex": "20 00 00 C0 FF",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "float64-nan-payload",
+      "description": "float64 NaN with nonzero payload (7FF8000000000001)",
+      "hex": "21 01 00 00 00 00 00 F8 7F",
+      "error": "non-canonical-float"
+    },
+    {
+      "name": "utf8-invalid-byte",
+      "description": "string containing 0xFF",
+      "hex": "31 01 FF",
+      "error": "invalid-utf8"
+    },
+    {
+      "name": "utf8-overlong",
+      "description": "string containing overlong encoding C0 80",
+      "hex": "31 02 C0 80",
+      "error": "invalid-utf8"
+    },
+    {
+      "name": "utf8-surrogate",
+      "description": "string containing surrogate U+D800 (ED A0 80)",
+      "hex": "31 03 ED A0 80",
+      "error": "invalid-utf8"
+    },
+    {
+      "name": "utf8-truncated-sequence",
+      "description": "string ending mid-sequence (E1 80 needs a third byte)",
+      "hex": "31 02 E1 80",
+      "error": "invalid-utf8"
+    },
+    {
+      "name": "timestamp-nanoseconds-overflow",
+      "description": "timestamp with nanoseconds = 1,000,000,000",
+      "hex": "C0 00 00 00 00 00 00 00 00 00 CA 9A 3B",
+      "error": "tag-payload-range"
+    },
+    {
+      "name": "float-key",
+      "description": "map with float64 key",
+      "hex": "41 01 21 00 00 00 00 00 00 00 00 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "option-key",
+      "description": "map with option key",
+      "hex": "41 01 03 12 00 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "map-key",
+      "description": "map with map key",
+      "hex": "41 01 41 00 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "array-key",
+      "description": "map with typed array key",
+      "hex": "41 01 40 12 00 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "tag-key",
+      "description": "map with duration key — no defined tag permits key usage",
+      "hex": "41 01 C1 00 00 00 00 00 00 00 00 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "keys-out-of-order",
+      "description": "map keys \"b\", \"a\"",
+      "hex": "41 02 31 01 62 01 00 31 01 61 01 00",
+      "error": "key-order"
+    },
+    {
+      "name": "keys-shortlex-violation",
+      "description": "map keys \"ab\", \"z\" — shortlex requires shorter first",
+      "hex": "41 02 31 02 61 62 01 00 31 01 7A 01 00",
+      "error": "key-order"
+    },
+    {
+      "name": "keys-numeric-order-trap",
+      "description": "map keys uint16(1), uint16(256) — numeric order, but canonical order compares little-endian bytes (00 01 < 01 00)",
+      "hex": "41 02 11 01 00 10 01 11 00 01 10 00",
+      "error": "key-order"
+    },
+    {
+      "name": "duplicate-keys",
+      "description": "map with key \"a\" twice",
+      "hex": "41 02 31 01 61 01 00 31 01 61 01 01",
+      "error": "duplicate-key"
+    },
+    {
+      "name": "truncated-option-descriptor",
+      "description": "option whose inner descriptor is cut",
+      "hex": "03",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-option-payload",
+      "description": "option(uint32, Some) with a cut payload",
+      "hex": "03 12 01 2A 00",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-map-key",
+      "description": "map entry whose string key payload is cut",
+      "hex": "41 01 31 02 61",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-map-value",
+      "description": "map entry whose uint32 value payload is cut",
+      "hex": "41 01 31 01 61 12 2A 00",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-bytes-payload",
+      "description": "bytes declaring 3 bytes but carrying 2",
+      "hex": "30 03 DE AD",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-string-payload",
+      "description": "string declaring 3 bytes but carrying 2",
+      "hex": "31 03 61 62",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-timestamp-payload",
+      "description": "timestamp carrying 11 of 12 payload bytes",
+      "hex": "C0 00 00 00 00 00 00 00 00 00 00 00",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-duration-payload",
+      "description": "duration carrying 7 of 8 payload bytes",
+      "hex": "C1 00 00 00 00 00 00 00",
+      "error": "truncated"
+    },
+    {
+      "name": "truncated-uuid-payload",
+      "description": "uuid carrying 15 of 16 payload bytes",
+      "hex": "C2 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "error": "truncated"
+    },
+    {
+      "name": "keys-nonascii-utf16-order",
+      "description": "map string keys U+10000, U+E000 — UTF-16 code-unit order, but canonical encoded UTF-8 shortlex order requires U+E000 first",
+      "hex": "41 02 31 04 F0 90 80 80 10 01 31 03 EE 80 80 10 02",
+      "error": "key-order"
+    },
+    {
+      "name": "duplicate-bytes-keys",
+      "description": "map with bytes key DE AD twice",
+      "hex": "41 02 30 02 DE AD 01 00 30 02 DE AD 01 01",
+      "error": "duplicate-key"
+    },
+    {
+      "name": "union-truncated-name-length",
+      "description": "union whose variant name length VLQ is cut",
+      "hex": "42 80",
+      "error": "truncated"
+    },
+    {
+      "name": "union-truncated-name",
+      "description": "union whose variant name bytes are cut",
+      "hex": "42 03 61 62",
+      "error": "truncated"
+    },
+    {
+      "name": "union-empty-name",
+      "description": "union with an empty variant name",
+      "hex": "42 00 01 00",
+      "error": "invalid-union-name"
+    },
+    {
+      "name": "union-invalid-utf8-name",
+      "description": "union variant name containing invalid UTF-8",
+      "hex": "42 01 FF 01 00",
+      "error": "invalid-utf8"
+    },
+    {
+      "name": "union-noncanonical-name-length",
+      "description": "union variant name with a non-canonical two-byte VLQ length",
+      "hex": "42 80 00 61 01 00",
+      "error": "non-canonical-vlq"
+    },
+    {
+      "name": "union-truncated-inner-value",
+      "description": "union whose inner uint32 value is cut",
+      "hex": "42 01 61 12 2A 00",
+      "error": "truncated"
+    },
+    {
+      "name": "union-key",
+      "description": "map with a union key",
+      "hex": "41 01 42 01 61 10 07 01 00",
+      "error": "invalid-key-type"
+    },
+    {
+      "name": "union-trailing-inner-value",
+      "description": "union inner bool value followed by a stray byte",
+      "hex": "42 01 61 01 01 00",
+      "error": "trailing-bytes"
+    },
+    {
+      "name": "union-invalid-inner-type",
+      "description": "union whose inner value starts with reserved type byte 0x00",
+      "hex": "42 01 61 00",
+      "error": "reserved-type-byte"
+    }
+  ],
+  "vlq": {
+    "valid": [
+      {
+        "value": "0",
+        "hex": "00"
+      },
+      {
+        "value": "1",
+        "hex": "01"
+      },
+      {
+        "value": "127",
+        "hex": "7F"
+      },
+      {
+        "value": "128",
+        "hex": "80 00"
+      },
+      {
+        "value": "16511",
+        "hex": "FF 7F"
+      },
+      {
+        "value": "16512",
+        "hex": "80 80 00"
+      },
+      {
+        "value": "2113663",
+        "hex": "FF FF 7F"
+      },
+      {
+        "value": "2113664",
+        "hex": "80 80 80 00"
+      },
+      {
+        "value": "270549119",
+        "hex": "FF FF FF 7F"
+      },
+      {
+        "value": "270549120",
+        "hex": "80 80 80 80 00"
+      },
+      {
+        "value": "4294967295",
+        "hex": "8E FE FE FE 7F"
+      }
+    ],
+    "invalid": [
+      {
+        "hex": "8F 80 80 80 00",
+        "description": "decodes to 4,297,281,664 > 2^32-1"
+      },
+      {
+        "hex": "80 80 80 80 80 00",
+        "description": "exceeds 2^32-1 mid-decode"
+      },
+      {
+        "hex": "80",
+        "description": "continuation bit set, input ends"
+      }
+    ]
+  }
+}

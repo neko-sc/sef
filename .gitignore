@@ -1,0 +1,8 @@
+# Editors
+.idea/
+.vscode/
+
+# OS and local
+.DS_Store
+.netrc
+.claude/settings.local.json
