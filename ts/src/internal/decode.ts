@@ -102,20 +102,20 @@ export function skipPayload(reader: Reader, descriptor: Desc): void {
 		}
 		case TYPE_UINT8:
 		case TYPE_INT8:
-			reader.bytes(1);
+			reader.skip(1);
 			return;
 		case TYPE_UINT16:
 		case TYPE_INT16:
-			reader.bytes(2);
+			reader.skip(2);
 			return;
 		case TYPE_UINT32:
 		case TYPE_INT32:
-			reader.bytes(4);
+			reader.skip(4);
 			return;
 		case TYPE_UINT64:
 		case TYPE_INT64:
 		case TYPE_DURATION:
-			reader.bytes(8);
+			reader.skip(8);
 			return;
 		case TYPE_FLOAT32:
 			readFloat32(reader);
@@ -124,7 +124,7 @@ export function skipPayload(reader: Reader, descriptor: Desc): void {
 			readFloat64(reader);
 			return;
 		case TYPE_BYTES:
-			reader.bytes(readLength(reader, reader.limits.maxByteLength, 'byte length'));
+			reader.skip(readLength(reader, reader.limits.maxByteLength, 'byte length'));
 			return;
 		case TYPE_STRING: {
 			const length = readLength(reader, reader.limits.maxByteLength, 'byte length');
@@ -161,7 +161,7 @@ export function skipPayload(reader: Reader, descriptor: Desc): void {
 			readTimestamp(reader);
 			return;
 		case TYPE_UUID:
-			reader.bytes(16);
+			reader.skip(16);
 			return;
 	}
 }
@@ -408,9 +408,9 @@ function decodeArray(
 		if (elementKind === 'string') {
 			return decodeStringArray(reader, count);
 		}
-		const values: unknown[] = [];
+		const values = new Array<unknown>(count);
 		for (let index = 0; index < count; index++) {
-			values.push(elementReader(reader));
+			values[index] = elementReader(reader);
 		}
 		return values;
 	} finally {

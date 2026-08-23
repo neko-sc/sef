@@ -5,6 +5,7 @@ import { RawValue, rawValueBytes } from '../raw.js';
 import type { Schema } from '../schema.js';
 import { compareEncodedBytes } from './map.js';
 import { descriptorForSchema, metaFor, resolveLazySchema } from './schema-meta.js';
+import { TYPE_STRING, TYPE_UINT32 } from './type-code.js';
 import { acquireWriter, encodeStringPayload, releaseWriter, Writer } from './writer.js';
 
 const MIN_INT64 = -(1n << 63n);
@@ -24,8 +25,7 @@ interface EncodeState {
 
 type ActiveEncodeState = EncodeState & { writer: Writer };
 type PayloadWriter = (state: ActiveEncodeState, value: unknown) => void;
-type HasOwn = (object: object, property: PropertyKey) => boolean;
-const hasOwn: HasOwn = Object.hasOwn;
+const hasOwn = Object.hasOwn;
 
 type StructWriterFactory = (
 	plans: readonly PayloadWriter[],
@@ -639,9 +639,9 @@ function writeMap(
 					) {
 						fail(state, 'integer must be from 0 through 4294967295');
 					}
-					writer.u8(0x31);
+					writer.u8(TYPE_STRING);
 					writer.bytes(encodedKeys?.[index] ?? encodeStringPayload(keys[index] as string));
-					writer.u8(0x12);
+					writer.u8(TYPE_UINT32);
 					writer.u32le(entryValue);
 				}
 				return;
@@ -653,16 +653,16 @@ function writeMap(
 					if (typeof entryValue !== 'string') {
 						fail(state, 'string value must be a string');
 					}
-					writer.u8(0x31);
+					writer.u8(TYPE_STRING);
 					writer.bytes(encodedKeys?.[index] ?? encodeStringPayload(keys[index] as string));
-					writer.u8(0x31);
+					writer.u8(TYPE_STRING);
 					writer.string(entryValue);
 				}
 				return;
 			}
 			for (let position = 0; position < keys.length; position++) {
 				const index = order === undefined ? position : (order[position] as number);
-				writer.u8(0x31);
+				writer.u8(TYPE_STRING);
 				writer.bytes(encodedKeys?.[index] ?? encodeStringPayload(keys[index] as string));
 				mapValueWriter(state, values[index]);
 			}
