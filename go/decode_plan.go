@@ -947,10 +947,29 @@ type decodeField struct {
 	prefix          []byte
 	descriptorDepth int
 	offset          uintptr
+	steps           []structFieldStep
+	hasPointer      bool
 	// at decodes the field payload at its address; full additionally checks
 	// the type head (or reads the descriptor itself for headless types).
 	at   decodePointerFunc
 	full decodePointerFunc
+}
+
+func (f *decodeField) pointer(base unsafe.Pointer) unsafe.Pointer {
+	if !f.hasPointer {
+		return unsafe.Add(base, f.offset)
+	}
+	for _, step := range f.steps {
+		base = unsafe.Add(base, step.offset)
+		if !step.pointer {
+			continue
+		}
+		if *(*unsafe.Pointer)(base) == nil {
+			*(*unsafe.Pointer)(base) = reflect.New(step.typ.Elem()).UnsafePointer()
+		}
+		base = *(*unsafe.Pointer)(base)
+	}
+	return base
 }
 
 func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFunc, error) {
@@ -961,8 +980,7 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 	decodeFields := make([]decodeField, len(fields))
 	canFast := true
 	for i, field := range fields {
-		reflectField := t.Field(field.index)
-		fieldType := reflectField.Type
+		fieldType := field.steps[len(field.steps)-1].typ
 		plan := planFor(fieldType)
 		at, _ := buildDecodePayloadAt(fieldType, planFor)
 		if at == nil {
@@ -974,8 +992,12 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 			display:         field.display,
 			key:             field.key,
 			descriptorDepth: len(plan.head) - 1,
-			offset:          reflectField.Offset,
+			steps:           field.steps,
 			at:              at,
+		}
+		for _, step := range field.steps {
+			decodeFields[i].offset += step.offset
+			decodeFields[i].hasPointer = decodeFields[i].hasPointer || step.pointer
 		}
 		if plan.head == nil {
 			canFast = false
@@ -1032,7 +1054,7 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 					break
 				}
 				d.offset += len(field.prefix)
-				if err := field.at(d, unsafe.Add(base, field.offset)); err != nil {
+				if err := field.at(d, field.pointer(base)); err != nil {
 					return err
 				}
 			}
@@ -1055,7 +1077,7 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 			if fieldIndex < len(decodeFields) && bytes.Equal(decodeFields[fieldIndex].key, key) {
 				field := &decodeFields[fieldIndex]
 				fieldIndex++
-				if err := field.full(d, unsafe.Add(base, field.offset)); err != nil {
+				if err := field.full(d, field.pointer(base)); err != nil {
 					return err
 				}
 			} else {

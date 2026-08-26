@@ -137,17 +137,15 @@ func buildRegisteredUnionEncodePlan(p *encodePlan, t reflect.Type) {
 }
 
 func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
-	var fallback encodePlan
-	if address {
-		buildOrdinaryEncodePlan(&fallback, t)
-	}
 	p.full = func(e *encodeState, v reflect.Value) error {
-		if address && !v.CanAddr() {
-			return fallback.full(e, v)
-		}
 		start := len(e.buf)
 		marshalerValue := v
 		if address {
+			if !v.CanAddr() {
+				addressable := reflect.New(t)
+				addressable.Elem().Set(v)
+				v = addressable.Elem()
+			}
 			marshalerValue = v.Addr()
 		}
 		data, err := marshalerValue.Interface().(Marshaler).MarshalSEF() //nolint:errcheck // Method-set check above proves this assertion.
@@ -694,7 +692,7 @@ type encodeField struct {
 	// a full-value fn.
 	prefix []byte
 	fn     encodeFunc
-	index  int
+	steps  []structFieldStep
 }
 
 func buildStructPayload(t reflect.Type) (encodeFunc, error) {
@@ -704,7 +702,7 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 	}
 	encodeFields := make([]encodeField, len(fields))
 	for i, field := range fields {
-		fieldType := t.Field(field.index).Type
+		fieldType := field.steps[len(field.steps)-1].typ
 		fieldPlan := encodePlanLocked(fieldType)
 		if fieldPlan.err != nil {
 			return nil, fieldPlan.err
@@ -722,12 +720,12 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 			encodeFields[i] = encodeField{
 				prefix: append(append([]byte(nil), field.key...), head...),
 				fn:     func(e *encodeState, v reflect.Value) error { return fieldPlan.payload(e, v) },
-				index:  field.index,
+				steps:  field.steps,
 			}
 		case fieldPlan.head != nil:
-			encodeFields[i] = encodeField{prefix: append(append([]byte(nil), field.key...), fieldPlan.head...), fn: fieldPlan.payload, index: field.index}
+			encodeFields[i] = encodeField{prefix: append(append([]byte(nil), field.key...), fieldPlan.head...), fn: fieldPlan.payload, steps: field.steps}
 		default:
-			encodeFields[i] = encodeField{prefix: field.key, fn: fieldPlan.full, index: field.index}
+			encodeFields[i] = encodeField{prefix: field.key, fn: fieldPlan.full, steps: field.steps}
 		}
 	}
 	countVLQ := appendVLQ(nil, uint64(len(encodeFields)))
@@ -738,8 +736,18 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 		e.buf = append(e.buf, countVLQ...)
 		for i := range encodeFields {
 			field := &encodeFields[i]
+			value := v
+			for _, step := range field.steps {
+				value = value.Field(step.index)
+				if step.pointer {
+					if value.IsNil() {
+						return encodeErrorf("sef: cannot encode nil embedded pointer %s", step.typ)
+					}
+					value = value.Elem()
+				}
+			}
 			e.buf = append(e.buf, field.prefix...)
-			if err := field.fn(e, v.Field(field.index)); err != nil {
+			if err := field.fn(e, value); err != nil {
 				return err
 			}
 		}
@@ -748,64 +756,184 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 	}, nil
 }
 
+type structFieldStep struct {
+	typ     reflect.Type
+	offset  uintptr
+	index   int
+	pointer bool
+}
+
 type structField struct {
 	display string
 	key     []byte
-	index   int
+	steps   []structFieldStep
+	path    string
+	tagged  bool
 }
 
-// structFields lists the encodable fields of a struct type in canonical key
-// order: exported fields, named by the `sef` tag or the field name, sorted by
-// their complete encoded key bytes.
+type structFieldLevel struct {
+	typ        reflect.Type
+	steps      []structFieldStep
+	path       []string
+	visited    []reflect.Type
+	unexported bool
+}
+
+func hasCustomSEFMethods(t reflect.Type) bool {
+	if t.Implements(marshalerType) || t.Implements(unmarshalerType) {
+		return true
+	}
+	return t.Kind() != reflect.Pointer &&
+		(reflect.PointerTo(t).Implements(marshalerType) || reflect.PointerTo(t).Implements(unmarshalerType))
+}
+
+// structFields lists a struct's selected fields in canonical key order.
 func structFields(t reflect.Type) ([]structField, error) {
-	var fields []structField
-	for i := range t.NumField() {
-		field := t.Field(i)
-		if field.PkgPath != "" {
-			continue
-		}
-		name := field.Name
-		var keyKind string
-		if tag, ok := field.Tag.Lookup("sef"); ok {
-			parts := strings.Split(tag, ",")
-			if parts[0] == "-" && len(parts) == 1 {
+	rootName := t.Name()
+	if rootName == "" {
+		rootName = t.String()
+	}
+	levels := []structFieldLevel{{typ: t, path: []string{rootName}, visited: []reflect.Type{t}}}
+	var candidates []structField
+	for levelIndex := 0; levelIndex < len(levels); levelIndex++ {
+		level := levels[levelIndex]
+		for i := range level.typ.NumField() {
+			field := level.typ.Field(i)
+			if field.PkgPath != "" {
+				if _, tagged := field.Tag.Lookup("sef"); tagged || !field.Anonymous {
+					continue
+				}
+				if field.Type.Kind() == reflect.Pointer {
+					embeddedType := field.Type.Elem()
+					if embeddedType.Kind() == reflect.Struct && !hasCustomSEFMethods(field.Type) && !slices.Contains(level.visited, embeddedType) {
+						return nil, encodeErrorf("sef: cannot promote fields through unexported anonymous pointer %s.%s", strings.Join(level.path, "."), field.Name)
+					}
+				}
+			}
+
+			name := field.Name
+			keyKind := ""
+			tag, tagged := field.Tag.Lookup("sef")
+			if tagged {
+				parts := strings.Split(tag, ",")
+				if parts[0] == "-" && len(parts) == 1 {
+					continue
+				}
+				if parts[0] != "" {
+					name = parts[0]
+				}
+				for _, option := range parts[1:] {
+					kind, found := strings.CutPrefix(option, "key=")
+					if !found || kind == "" {
+						return nil, encodeErrorf("sef: struct field %s has unknown tag option %q", field.Name, option)
+					}
+					if keyKind != "" {
+						return nil, encodeErrorf("sef: struct field %s has duplicate tag option %q", field.Name, "key")
+					}
+					keyKind = kind
+				}
+			}
+			fieldPath := append(slices.Clone(level.path), field.Name)
+			fieldType := field.Type
+			embeddedType := fieldType
+			if embeddedType.Kind() == reflect.Pointer {
+				embeddedType = embeddedType.Elem()
+			}
+			flatten := field.Anonymous && !tagged && embeddedType.Kind() == reflect.Struct
+			if flatten && hasCustomSEFMethods(fieldType) {
+				return nil, encodeErrorf("sef: embedded field %s must not implement custom SEF methods", field.Name)
+			}
+			step := structFieldStep{typ: fieldType, offset: field.Offset, index: i}
+			if flatten {
+				if slices.Contains(level.visited, embeddedType) {
+					continue
+				}
+				step.pointer = fieldType.Kind() == reflect.Pointer
+				levels = append(levels, structFieldLevel{
+					typ:        embeddedType,
+					steps:      append(slices.Clone(level.steps), step),
+					path:       fieldPath,
+					visited:    append(slices.Clone(level.visited), embeddedType),
+					unexported: level.unexported || field.PkgPath != "",
+				})
 				continue
 			}
-			if parts[0] != "" {
-				name = parts[0]
+			if field.PkgPath != "" {
+				continue
 			}
-			for _, option := range parts[1:] {
-				kind, found := strings.CutPrefix(option, "key=")
-				if !found || kind == "" {
-					return nil, encodeErrorf("sef: struct field %s has unknown tag option %q", field.Name, option)
+			if level.unexported {
+				return nil, encodeErrorf("sef: cannot promote Go field %s through an unexported anonymous struct", strings.Join(fieldPath, "."))
+			}
+			steps := append(slices.Clone(level.steps), step)
+			display := strconv.Quote(name)
+			var key []byte
+			if keyKind == "" {
+				if !utf8.ValidString(name) {
+					return nil, encodeErrorf("sef: struct field name %q is not well-formed UTF-8", name)
 				}
-				if keyKind != "" {
-					return nil, encodeErrorf("sef: struct field %s has duplicate tag option %q", field.Name, "key")
+				key = append(appendVLQ([]byte{typeString}, uint64(len(name))), name...)
+			} else {
+				var err error
+				key, err = integerStructKey(name, keyKind)
+				if err != nil {
+					return nil, encodeErrorf("sef: struct field %s: %v", field.Name, err)
 				}
-				keyKind = kind
+				display = keyKind + "(" + name + ")"
+			}
+			candidates = append(candidates, structField{
+				display: display,
+				key:     key,
+				steps:   steps,
+				path:    strings.Join(fieldPath, "."),
+				tagged:  tagged,
+			})
+		}
+	}
+
+	slices.SortStableFunc(candidates, func(a, b structField) int { return bytes.Compare(a.key, b.key) })
+	return selectStructFields(t, candidates)
+}
+
+func selectStructFields(t reflect.Type, candidates []structField) ([]structField, error) {
+	fields := make([]structField, 0, len(candidates))
+	for start := 0; start < len(candidates); {
+		end := start + 1
+		for end < len(candidates) && bytes.Equal(candidates[start].key, candidates[end].key) {
+			end++
+		}
+		minimumDepth := len(candidates[start].steps) - 1
+		for i := start + 1; i < end; i++ {
+			minimumDepth = min(minimumDepth, len(candidates[i].steps)-1)
+		}
+		var shallowest []structField
+		for _, candidate := range candidates[start:end] {
+			if len(candidate.steps)-1 == minimumDepth {
+				shallowest = append(shallowest, candidate)
 			}
 		}
-		if keyKind == "" {
-			if !utf8.ValidString(name) {
-				return nil, encodeErrorf("sef: struct field name %q is not well-formed UTF-8", name)
-			}
-			fields = append(fields, structField{
-				display: strconv.Quote(name),
-				key:     append(appendVLQ([]byte{typeString}, uint64(len(name))), name...), index: i,
-			})
+		if len(shallowest) == 1 {
+			fields = append(fields, shallowest[0])
+			start = end
 			continue
 		}
-		key, err := integerStructKey(name, keyKind)
-		if err != nil {
-			return nil, encodeErrorf("sef: struct field %s: %v", field.Name, err)
+		if minimumDepth == 0 {
+			return nil, encodeErrorf("sef: struct %s has duplicate key %s", t, shallowest[1].display)
 		}
-		fields = append(fields, structField{display: keyKind + "(" + name + ")", key: key, index: i})
-	}
-	slices.SortFunc(fields, func(a, b structField) int { return bytes.Compare(a.key, b.key) })
-	for i := 1; i < len(fields); i++ {
-		if bytes.Equal(fields[i-1].key, fields[i].key) {
-			return nil, encodeErrorf("sef: struct %s has duplicate key %s", t, fields[i].display)
+		var tagged *structField
+		for i := range shallowest {
+			if !shallowest[i].tagged {
+				continue
+			}
+			if tagged != nil {
+				return nil, encodeErrorf("sef: struct %s has duplicate key %s for Go fields %s and %s", t, shallowest[1].display, shallowest[0].path, shallowest[1].path)
+			}
+			tagged = &shallowest[i]
 		}
+		if tagged == nil {
+			return nil, encodeErrorf("sef: struct %s has duplicate key %s for Go fields %s and %s", t, shallowest[1].display, shallowest[0].path, shallowest[1].path)
+		}
+		fields = append(fields, *tagged)
+		start = end
 	}
 	return fields, nil
 }
