@@ -221,6 +221,22 @@ describe('schema combinators', () => {
 		expect(identifier.toString()).toBe('550e8400-e29b-41d4-a716-446655440000');
 	});
 
+	test('accepts timestamp seconds only within the int64 range', () => {
+		expect(encode(timestamp, Time.unix(-(2n ** 63n)))).toEqual(
+			parseHex('C0 00 00 00 00 00 00 00 80 00 00 00 00')
+		);
+		expect(encode(timestamp, Time.unix(2n ** 63n - 1n))).toEqual(
+			parseHex('C0 FF FF FF FF FF FF FF 7F 00 00 00 00')
+		);
+
+		const schema = struct({ at: timestamp });
+		for (const seconds of [-(2n ** 63n) - 1n, 2n ** 63n]) {
+			expect(() => encode(schema, { at: Time.unix(seconds) })).toThrow(
+				expect.objectContaining({ name: EncodeError.name, path: ['at'] })
+			);
+		}
+	});
+
 	test('raw values validate and copy their bytes', () => {
 		const source = parseHex('31 01 78');
 		const value = new RawValue(source);

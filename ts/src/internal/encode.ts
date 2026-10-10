@@ -270,7 +270,11 @@ function getPayloadWriter(schema: Schema<unknown>): PayloadWriter {
 				if (!(value instanceof Time)) {
 					fail(state, 'timestamp value must be a Time');
 				}
-				state.writer.i64le(value.unix());
+				const seconds = value.unix();
+				if (seconds < MIN_INT64 || seconds > MAX_INT64) {
+					fail(state, `timestamp seconds must be from ${MIN_INT64} through ${MAX_INT64}`);
+				}
+				state.writer.i64le(seconds);
 				state.writer.u32le(value.nanosecond());
 			};
 			break;
