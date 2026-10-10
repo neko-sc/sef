@@ -276,7 +276,9 @@ function getPayloadReader(schema: Schema<unknown>): PayloadReader {
 			break;
 		case 'bytes':
 			payloadReader = (reader) =>
-				reader.bytes(readLength(reader, reader.limits.maxByteLength, 'byte length')).slice();
+				new Uint8Array(
+					reader.bytes(readLength(reader, reader.limits.maxByteLength, 'byte length'))
+				);
 			break;
 		case 'string':
 			payloadReader = readString;

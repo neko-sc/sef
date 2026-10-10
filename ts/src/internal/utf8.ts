@@ -51,7 +51,10 @@ export function decodeUtf8Range(
 		try {
 			const value =
 				decodeAscii(bytes, start, length) ?? decoder.decode(bytes.subarray(start, start + length));
-			stringCache[cacheIndex] = { bytes: bytes.slice(start, start + length), value };
+			stringCache[cacheIndex] = {
+				bytes: new Uint8Array(bytes.subarray(start, start + length)),
+				value
+			};
 			return value;
 		} catch {
 			throw new DecodeError(offset, 'string payload is not well-formed UTF-8');

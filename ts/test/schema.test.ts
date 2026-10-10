@@ -276,4 +276,24 @@ describe('schema combinators', () => {
 		decoded[0] = 9;
 		expect(encoded).toEqual(parseHex('30 02 01 02'));
 	});
+
+	test('decoded bytes stay independent of a Node Buffer input', () => {
+		const fieldSource = Buffer.from(encode(bytes, Uint8Array.of(1, 2)));
+		const decodedField = decode(bytes, fieldSource);
+		fieldSource.fill(0);
+		expect(decodedField).toEqual(Uint8Array.of(1, 2));
+
+		const schema = map(bytes, uint8);
+		const keySource = Buffer.from(encode(schema, new Map([[Uint8Array.of(1, 2), 3]])));
+		const decodedMap = decode(schema, keySource);
+		keySource.fill(0);
+		expect([...decodedMap.keys()]).toEqual([Uint8Array.of(1, 2)]);
+	});
+
+	test('decoded strings stay independent of a mutated Node Buffer input', () => {
+		const source = Buffer.from(encode(string, 'q1w2e'));
+		expect(decode(string, source)).toBe('q1w2e');
+		source.set(new TextEncoder().encode('Z'), 3);
+		expect(decode(string, encode(string, 'qZw2e'))).toBe('qZw2e');
+	});
 });
