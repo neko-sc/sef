@@ -33,7 +33,7 @@ Encoding has no options: SEF is deterministic, so the value fully determines the
 | `[]T`, `[N]T` | array(T); `[]any` is array(any) |
 | `map[K]V`, struct | map — struct keys come from the `sef:"name"` tag or field name |
 | `sef.Union`, registered non-empty interface | union |
-| `time.Time`, `time.Duration`, `uuid.UUID` | tags 0–2 (timestamps decode as UTC) |
+| `time.Time`, `time.Duration`, `uuid.UUID` (stdlib and `github.com/google/uuid`) | tags 0–2 (timestamps decode as UTC; uuid decodes into `any` as `github.com/google/uuid`'s UUID) |
 | `sef.Raw`, `Marshaler`/`Unmarshaler` | any complete value |
 
 Structs always encode every exported field (no `omitempty` — absence must be written as present-with-None). String keys use `sef:"name"`; fixed-width integer keys use tags such as `sef:"1,key=uint16"`, with all eight signed and unsigned widths supported. Mixed string and integer keys are sorted by their complete canonical encoded bytes. Nil and empty slices or maps are not distinguished on the wire; use `*T`/option when presence matters. Decoding into `any` produces typed values: options as pointers, arrays as typed slices, maps as `map[any]any`, and unions as `sef.Union{Variant string; Value any}`. Bytes keys up to 32 bytes surface as `[N]byte`; larger bytes keys use the comparable `sef.BytesKey` representation and expose their bytes through `Bytes()`.

@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
+	googleuuid "github.com/google/uuid"
 )
 
 func FuzzValidate(f *testing.F) {
@@ -105,6 +106,7 @@ var fuzzTargets = []func() any{
 	func() any { return new(time.Time) },
 	func() any { return new(time.Duration) },
 	func() any { return new(uuid.UUID) },
+	func() any { return new(googleuuid.UUID) },
 	func() any { return new(Raw) },
 	func() any { return new(Union) },
 	func() any { return new(*Union) },
@@ -158,7 +160,8 @@ func FuzzUnmarshalTyped(f *testing.F) {
 		[]time.Duration{time.Second},
 		map[any]any{"k": uint8(1)},
 		[4]byte{1, 2, 3, 4},
-		uuid.Nil,
+		uuid.Nil(),
+		googleuuid.Nil,
 	}
 	for _, seed := range seeds {
 		data, err := Marshal(seed)

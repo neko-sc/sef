@@ -78,7 +78,7 @@ func TestEmbeddedStruct_RoundTripIsFlat(t *testing.T) {
 		Zulu   string
 	}
 
-	input := embedded{Inner: Inner{Alpha: 1, Zulu: "z"}, Middle: 2}
+	input := embedded{Alpha: 1, Zulu: "z", Middle: 2}
 	data, err := Marshal(input)
 	require.NoError(t, err)
 	flatData, err := Marshal(flattened{Alpha: 1, Middle: 2, Zulu: "z"})
@@ -105,7 +105,7 @@ func TestEmbeddedStruct_CanonicalOrderingInterleavesPromotedKeys(t *testing.T) {
 		Zulu   uint8 `sef:"z"`
 	}
 
-	data, err := Marshal(embedded{Inner: Inner{Alpha: 1, Zulu: 3}, Middle: 2})
+	data, err := Marshal(embedded{Alpha: 1, Zulu: 3, Middle: 2})
 	require.NoError(t, err)
 	expected, err := Marshal(flattened{Alpha: 1, Middle: 2, Zulu: 3})
 	require.NoError(t, err)
@@ -305,7 +305,7 @@ func TestEmbeddedStruct_PromotedPointerCustomMethodsRoundTrip(t *testing.T) {
 }
 
 func TestEmbeddedStruct_TransitivePromotedCustomMethodsRoundTrip(t *testing.T) {
-	input := embeddedCustomTransitiveOuter{embeddedCustomMiddle: embeddedCustomMiddle{customValue: 9}}
+	input := embeddedCustomTransitiveOuter{customValue: 9}
 	data, err := Marshal(input)
 	require.NoError(t, err)
 	assert.Equal(t, []byte{typeUint8, 9}, data)

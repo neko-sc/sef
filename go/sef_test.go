@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+	"uuid"
 
-	"github.com/google/uuid"
+	googleuuid "github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -363,7 +364,7 @@ func negativeZero() float64 {
 }
 
 func TestMarshal_TagTypes(t *testing.T) {
-	u := uuid.Must(uuid.Parse("550e8400-e29b-41d4-a716-446655440000"))
+	u := googleuuid.Must(googleuuid.Parse("550e8400-e29b-41d4-a716-446655440000"))
 	for _, v := range []any{u, 90 * time.Minute, time.Unix(-1, 999_999_999).UTC()} {
 		data, err := Marshal(v)
 		require.NoError(t, err)
@@ -371,6 +372,52 @@ func TestMarshal_TagTypes(t *testing.T) {
 		require.NoError(t, Unmarshal(data, &out))
 		assert.Equal(t, v, out)
 	}
+}
+
+func TestMarshal_StdlibUUID(t *testing.T) {
+	u := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
+	g := googleuuid.Must(googleuuid.Parse("550e8400-e29b-41d4-a716-446655440000"))
+
+	stdlibData, err := Marshal(u)
+	require.NoError(t, err)
+	googleData, err := Marshal(g)
+	require.NoError(t, err)
+	assert.Equal(t, googleData, stdlibData, "stdlib and google UUIDs encode identically")
+	assert.Equal(t, byte(0xC2), stdlibData[0])
+	assert.Len(t, stdlibData, 17)
+
+	// Round-trip: bare value, non-addressable Marshal argument, and struct field.
+	var roundTripped uuid.UUID
+	require.NoError(t, Unmarshal(stdlibData, &roundTripped))
+	assert.Equal(t, u, roundTripped)
+
+	type holder struct {
+		ID uuid.UUID `sef:"id"`
+	}
+	h := holder{ID: u}
+	data, err := Marshal(h)
+	require.NoError(t, err)
+	var decoded holder
+	require.NoError(t, Unmarshal(data, &decoded))
+	assert.Equal(t, h, decoded)
+
+	var fromGoogle uuid.UUID
+	require.NoError(t, Unmarshal(googleData, &fromGoogle))
+	assert.Equal(t, u, fromGoogle)
+	var fromStdlib googleuuid.UUID
+	require.NoError(t, Unmarshal(stdlibData, &fromStdlib))
+	assert.Equal(t, g, fromStdlib)
+
+	// Decoding into any keeps yielding github.com/google/uuid's UUID.
+	var out any
+	require.NoError(t, Unmarshal(stdlibData, &out))
+	assert.Equal(t, g, out)
+}
+
+func TestMarshal_StdlibUUIDMapKeyRejected(t *testing.T) {
+	_, err := Marshal(map[uuid.UUID]int{uuid.Nil(): 1})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a valid map key type")
 }
 
 func TestUnmarshal_UnknownKeys(t *testing.T) {
