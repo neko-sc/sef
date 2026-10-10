@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { decode, DecodeError, encode, map, string, uint8, validate } from '../src/index.js';
+import { decode, DecodeError, encode, map, string, uint8, union, validate } from '../src/index.js';
 import { parseHex } from './hex.js';
 
 describe('canonical validation', () => {
@@ -68,6 +68,24 @@ describe('canonical validation', () => {
 
 	test('rejects duplicate map keys', () => {
 		expect(() => validate(parseHex('41 02 31 01 61 01 00 31 01 61 01 01'))).toThrow(DecodeError);
+	});
+
+	test('keeps a leading byte order mark in strings, map keys, and union variant names', () => {
+		const bytes = parseHex('31 04 EF BB BF 61');
+		expect(decode(string, bytes)).toBe('\uFEFFa');
+		expect(encode(string, decode(string, bytes))).toEqual(bytes);
+
+		const keys = map(string, uint8);
+		const entries = new Map([
+			['a', 1],
+			['\uFEFFa', 2]
+		]);
+		expect(decode(keys, encode(keys, entries))).toEqual(entries);
+
+		const variants = union({ a: uint8 });
+		expect(() => decode(variants, parseHex('42 04 EF BB BF 61 10 01'))).toThrow(
+			/unknown union variant/
+		);
 	});
 
 	test.each([

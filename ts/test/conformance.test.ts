@@ -429,7 +429,7 @@ describe('revision 1 conformance vectors', () => {
 			count: typedVectors.length,
 			skipped: vectors.valid.filter(({ name }) => !typedNames.has(name)).map(({ name }) => name)
 		}).toEqual({
-			count: 71,
+			count: 74,
 			skipped: [
 				'option-nested-some-some',
 				'option-nested-some-none',

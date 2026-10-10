@@ -201,6 +201,15 @@
       "hex": "31 80 00 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61"
     },
     {
+      "name": "string-leading-bom",
+      "description": "string \"\\uFEFFa\" — a leading U+FEFF is content, not a byte order mark",
+      "value": {
+        "type": "string",
+        "value": "﻿a"
+      },
+      "hex": "31 04 EF BB BF 61"
+    },
+    {
       "name": "bytes-empty",
       "description": "empty bytes",
       "value": {
@@ -997,6 +1006,36 @@
       "hex": "41 03 31 02 61 61 10 01 31 02 C3 A9 10 02 31 03 E4 B8 96 10 03"
     },
     {
+      "name": "map-string-bom-keys",
+      "description": "map {\"a\": 1, \"\\uFEFFa\": 2} — a leading U+FEFF keeps keys distinct",
+      "value": {
+        "type": "map",
+        "entries": [
+          {
+            "key": {
+              "type": "string",
+              "value": "a"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "1"
+            }
+          },
+          {
+            "key": {
+              "type": "string",
+              "value": "﻿a"
+            },
+            "value": {
+              "type": "uint8",
+              "value": "2"
+            }
+          }
+        ]
+      },
+      "hex": "41 02 31 01 61 10 01 31 04 EF BB BF 61 10 02"
+    },
+    {
       "name": "map-bytes-shortlex",
       "description": "map {bytes[FF]: 1, bytes[00 00]: 2, bytes[00 FF]: 3} — encoded byte-string keys sort by length then content",
       "value": {
@@ -1291,6 +1330,19 @@
         }
       },
       "hex": "42 09 E4 BD A0 E5 A5 BD E4 B8 96 31 06 E4 B8 96 E7 95 8C"
+    },
+    {
+      "name": "union-bom-variant",
+      "description": "union variant \"\\uFEFFa\" — a leading U+FEFF is part of the name",
+      "value": {
+        "type": "union",
+        "variant": "﻿a",
+        "value": {
+          "type": "uint8",
+          "value": "1"
+        }
+      },
+      "hex": "42 04 EF BB BF 61 10 01"
     }
   ],
   "invalid": [

@@ -1,6 +1,6 @@
 import { DecodeError, EncodeError } from '../errors.js';
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
 const CACHE_SIZE = 4096;
 const MAX_CACHED_LENGTH = 64;

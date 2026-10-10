@@ -18,7 +18,7 @@ internal class TypedConformanceTest {
     @Test
     fun typedCoverageIsAtLeastNinetyPercent() {
         val coverage = typedVectors.size.toDouble() / VectorModel.valid.size
-        assertEquals(71, typedVectors.size, "typed skip count changed")
+        assertEquals(74, typedVectors.size, "typed skip count changed")
         org.junit.jupiter.api.Assertions.assertTrue(
             coverage >= 0.9,
             "typed coverage ${typedVectors.size}/${VectorModel.valid.size} (${coverage * 100}%)",

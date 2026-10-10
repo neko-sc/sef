@@ -156,6 +156,8 @@ VALID = [
      T("string", value="a" * 127)),
     ("string-length-128", "string of 128 bytes — smallest 2-byte VLQ length",
      T("string", value="a" * 128)),
+    ("string-leading-bom", 'string "\\uFEFFa" — a leading U+FEFF is content, not a byte order mark',
+     T("string", value="\uFEFFa")),
 
     ("bytes-empty", "empty bytes", T("bytes", value_hex="")),
     ("bytes-deadbe", "bytes DE AD BE", T("bytes", value_hex="DEADBE")),
@@ -279,6 +281,10 @@ VALID = [
          {"key": T("string", value="aa"), "value": T("uint8", value="1")},
          {"key": T("string", value="é"), "value": T("uint8", value="2")},
          {"key": T("string", value="世"), "value": T("uint8", value="3")}])),
+    ("map-string-bom-keys", 'map {"a": 1, "\\uFEFFa": 2} — a leading U+FEFF keeps keys distinct',
+     T("map", entries=[
+         {"key": T("string", value="a"), "value": T("uint8", value="1")},
+         {"key": T("string", value="\uFEFFa"), "value": T("uint8", value="2")}])),
     ("map-bytes-shortlex", "map {bytes[FF]: 1, bytes[00 00]: 2, bytes[00 FF]: 3} — encoded "
      "byte-string keys sort by length then content",
      T("map", entries=[
@@ -326,6 +332,8 @@ VALID = [
          T("bool", value=False)])),
     ("union-unicode-variant", 'union variant "你好世" — name length counts UTF-8 octets',
      T("union", variant="你好世", value=T("string", value="世界"))),
+    ("union-bom-variant", 'union variant "\\uFEFFa" — a leading U+FEFF is part of the name',
+     T("union", variant="\uFEFFa", value=T("uint8", value="1"))),
 ]
 
 # ---------------------------------------------------------------------------
