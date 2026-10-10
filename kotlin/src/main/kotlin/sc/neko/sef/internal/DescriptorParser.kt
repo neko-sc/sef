@@ -19,7 +19,9 @@ internal sealed interface SefDescriptor {
 }
 
 internal object DescriptorParser {
-    internal fun parse(input: BinaryInput): SefDescriptor {
+    /** [depth] counts the option and array bytes already read in this value head. */
+    internal fun parse(input: BinaryInput, depth: Int = 0): SefDescriptor {
+        input.checkDescriptorDepth(depth)
         val typeCode = input.readByte()
         if (TypeCode.isScalarDescriptor(typeCode)) {
             return SefDescriptor.Scalar(typeCode)
@@ -27,12 +29,7 @@ internal object DescriptorParser {
         return when (typeCode) {
             TypeCode.ANY -> SefDescriptor.Any
             TypeCode.OPTION -> {
-                input.enter()
-                val inner = try {
-                    parse(input)
-                } finally {
-                    input.leave()
-                }
+                val inner = parse(input, depth + 1)
                 if (inner == SefDescriptor.Any) {
                     throw SefDecodingException(
                         input.offset,
@@ -42,12 +39,7 @@ internal object DescriptorParser {
                 SefDescriptor.Option(inner)
             }
             TypeCode.ARRAY -> {
-                input.enter()
-                val element = try {
-                    parse(input)
-                } finally {
-                    input.leave()
-                }
+                val element = parse(input, depth + 1)
                 if (element == SefDescriptor.Scalar(TypeCode.UINT8)) {
                     throw SefDecodingException(
                         input.offset,

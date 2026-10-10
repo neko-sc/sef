@@ -12,30 +12,42 @@ import kotlinx.serialization.descriptors.SerialKind
 import kotlinx.serialization.descriptors.StructureKind
 import kotlinx.serialization.descriptors.getContextualDescriptor
 import kotlinx.serialization.modules.SerializersModule
+import java.util.Collections
 import java.util.IdentityHashMap
 
 internal class PlanBuilder(
     private val serializersModule: SerializersModule,
     private val maxDepth: Int,
 ) {
-    private val classes = IdentityHashMap<SerialDescriptor, ClassPlan>()
-    private val unions = IdentityHashMap<SerialDescriptor, UnionPlan>()
+    // Class, union and map plans are cached before their elements are built,
+    // so recursion through them terminates, and a value head ends at them.
+    // Other descriptors are expanded inline; one that reaches itself again
+    // before a class, union or map would describe an infinite value head.
+    private val plans = IdentityHashMap<SerialDescriptor, CodecPlan>()
 
-    internal fun build(descriptor: SerialDescriptor): CodecPlan = build(descriptor, false, 0)
+    // The descriptors of the plans, in the order they were cached, so a failed
+    // deferred build removes exactly the plans it cached.
+    private val cachedDescriptors = ArrayList<SerialDescriptor>()
+
+    private var expanding = newExpandingSet()
+
+    // Option and array bytes above the position being built in its value head.
+    // A head with more than maxDepth of them is rejected wherever it is written
+    // or read (RFC 10.2.1), so its expansion stops one byte past the limit.
+    private var headDepth = 0
+
+    internal fun build(descriptor: SerialDescriptor): CodecPlan = build(descriptor, false)
 
     private fun build(
         descriptor: SerialDescriptor,
         ignoreNullable: Boolean,
-        descriptorDepth: Int,
     ): CodecPlan {
-        if (descriptorDepth > maxDepth) {
-            reject("descriptor nesting exceeds depth limit $maxDepth")
-        }
+        if (headDepth > maxDepth) return TruncatedHeadPlan
         if (descriptor.isNullable && !ignoreNullable) {
             if (descriptor.serialName.removeSuffix("?").endsWith("?")) {
                 reject("nested options are not supported")
             }
-            val inner = build(descriptor, true, descriptorDepth + 1)
+            val inner = insideHead { build(descriptor, true) }
             if (inner is OptionPlan) reject("nested options are not supported")
             if (inner === RawPlan) reject("option(any) is not valid SEF")
             return OptionPlan(inner)
@@ -53,7 +65,7 @@ internal class PlanBuilder(
             if (underlying.isNullable) {
                 reject("inline type $serialName over a nullable value is not supported")
             }
-            return build(underlying, false, descriptorDepth + 1)
+            return expand(descriptor) { build(underlying, false) }
         }
 
         return when (val kind = descriptor.kind) {
@@ -66,19 +78,49 @@ internal class PlanBuilder(
             PrimitiveKind.DOUBLE -> ScalarPlan(TypeCode.FLOAT64)
             PrimitiveKind.STRING -> ScalarPlan(TypeCode.STRING)
             PrimitiveKind.CHAR -> reject("Char is not supported by SEF revision 1")
-            StructureKind.LIST -> buildArray(descriptor, descriptorDepth)
-            StructureKind.MAP -> buildMap(descriptor, descriptorDepth)
-            StructureKind.CLASS, StructureKind.OBJECT -> buildClass(descriptor, descriptorDepth)
+            StructureKind.LIST -> expand(descriptor) { buildArray(descriptor) }
+            StructureKind.MAP -> expand(descriptor) { buildMap(descriptor) }
+            StructureKind.CLASS, StructureKind.OBJECT -> buildClass(descriptor)
             SerialKind.CONTEXTUAL -> {
                 val resolved = serializersModule.getContextualDescriptor(descriptor)
                     ?: reject("unresolved contextual serializer ${descriptor.serialName}")
-                build(resolved, false, descriptorDepth)
+                expand(descriptor) { build(resolved, false) }
             }
             SerialKind.ENUM -> buildEnum(descriptor)
-            PolymorphicKind.SEALED -> buildUnion(descriptor, descriptorDepth)
+            PolymorphicKind.SEALED -> buildUnion(descriptor)
             PolymorphicKind.OPEN -> reject("open polymorphism is not supported; use a sealed hierarchy")
         }
     }
+
+    private inline fun expand(descriptor: SerialDescriptor, plan: () -> CodecPlan): CodecPlan {
+        if (!expanding.add(descriptor)) {
+            reject("descriptor ${descriptor.serialName} contains itself outside a class, map or sealed hierarchy")
+        }
+        return plan().also { expanding.remove(descriptor) }
+    }
+
+    /** Builds the element of an option or array byte, which continues its value head. */
+    private inline fun insideHead(element: () -> CodecPlan): CodecPlan {
+        headDepth++
+        return element().also { headDepth-- }
+    }
+
+    /** Builds elements whose own value heads start afresh. */
+    private inline fun <T> startingHeads(elements: () -> T): T {
+        val outer = headDepth
+        headDepth = 0
+        return elements().also { headDepth = outer }
+    }
+
+    /** Builds the elements of a class or union, whose own value heads start afresh. */
+    private inline fun <T> insideHeadBoundary(elements: () -> T): T {
+        val outer = expanding
+        expanding = newExpandingSet()
+        return startingHeads(elements).also { expanding = outer }
+    }
+
+    private fun newExpandingSet(): MutableSet<SerialDescriptor> =
+        Collections.newSetFromMap(IdentityHashMap<SerialDescriptor, Boolean>())
 
     private fun recognizedPlan(serialName: String): CodecPlan? =
         when (serialName) {
@@ -101,23 +143,45 @@ internal class PlanBuilder(
             else -> null
         }
 
-    private fun buildArray(descriptor: SerialDescriptor, descriptorDepth: Int): CodecPlan {
-        val element = build(descriptor.getElementDescriptor(0), false, descriptorDepth + 1)
+    private fun buildArray(descriptor: SerialDescriptor): CodecPlan {
+        val element = insideHead { build(descriptor.getElementDescriptor(0), false) }
         if (element == ScalarPlan(TypeCode.UINT8)) {
             reject("List<UByte> is invalid SEF; use UByteArray or ByteArray")
         }
         return ArrayPlan(element)
     }
 
-    private fun buildMap(descriptor: SerialDescriptor, descriptorDepth: Int): CodecPlan {
-        val key = build(descriptor.getElementDescriptor(0), false, descriptorDepth)
+    private fun buildMap(descriptor: SerialDescriptor): CodecPlan {
+        plans[descriptor]?.let { return it }
+        val key = startingHeads { build(descriptor.getElementDescriptor(0), false) }
         if (!key.allowedAsMapKey) {
             reject("${descriptor.getElementDescriptor(0).serialName} is not a valid SEF map key")
         }
-        return MapPlan(
-            key,
-            build(descriptor.getElementDescriptor(1), false, descriptorDepth),
-        )
+        // Built on first use, so a type nesting maps without end builds only
+        // the value heads its values reach. The builder is the lock, as its
+        // state is shared by every deferred build.
+        return MapPlan(key, lazy(this) { buildDeferred(descriptor.getElementDescriptor(1)) })
+            .also { cache(descriptor, it) }
+    }
+
+    /** Builds a map value plan; a failed build caches nothing, so a retry fails the same way. */
+    private fun buildDeferred(descriptor: SerialDescriptor): CodecPlan {
+        val cachedBefore = cachedDescriptors.size
+        expanding = newExpandingSet()
+        headDepth = 0
+        return try {
+            build(descriptor, false)
+        } catch (exception: Throwable) {
+            val failed = cachedDescriptors.subList(cachedBefore, cachedDescriptors.size)
+            failed.forEach(plans::remove)
+            failed.clear()
+            throw exception
+        }
+    }
+
+    private fun cache(descriptor: SerialDescriptor, plan: CodecPlan) {
+        plans[descriptor] = plan
+        cachedDescriptors.add(descriptor)
     }
 
     private fun buildEnum(descriptor: SerialDescriptor): CodecPlan {
@@ -137,8 +201,8 @@ internal class PlanBuilder(
         )
     }
 
-    private fun buildUnion(descriptor: SerialDescriptor, descriptorDepth: Int): CodecPlan {
-        unions[descriptor]?.let { return it }
+    private fun buildUnion(descriptor: SerialDescriptor): CodecPlan {
+        plans[descriptor]?.let { return it }
         if (descriptor.elementsCount != 2 || descriptor.getElementName(0) != "type") {
             reject("sealed serializer ${descriptor.serialName} has an invalid descriptor shape")
         }
@@ -148,15 +212,15 @@ internal class PlanBuilder(
         }
 
         val plan = UnionPlan()
-        unions[descriptor] = plan
+        cache(descriptor, plan)
         val variantsDescriptor = descriptor.getElementDescriptor(1)
         val names = List(variantsDescriptor.elementsCount, variantsDescriptor::getElementName)
         if (names.any(String::isEmpty)) reject("union variant name must not be empty")
         if (names.toSet().size != names.size) reject("duplicate union variant serial name")
         val descriptors = List(variantsDescriptor.elementsCount, variantsDescriptor::getElementDescriptor)
         val nameBytes = names.map(::encodeUtf8)
-        plan.variantsBySerialName = names.indices.associate { index ->
-            names[index] to build(descriptors[index], false, descriptorDepth)
+        plan.variantsBySerialName = insideHeadBoundary {
+            names.indices.associate { index -> names[index] to build(descriptors[index], false) }
         }
         plan.encodedNamesBySerialName = names.indices.associate { index ->
             names[index] to (Vlq.encode(nameBytes[index].size.toLong()) + nameBytes[index])
@@ -165,21 +229,23 @@ internal class PlanBuilder(
         return plan
     }
 
-    private fun buildClass(descriptor: SerialDescriptor, descriptorDepth: Int): CodecPlan {
-        classes[descriptor]?.let { return it }
+    private fun buildClass(descriptor: SerialDescriptor): CodecPlan {
+        plans[descriptor]?.let { return it }
 
         val plan = ClassPlan()
-        classes[descriptor] = plan
-        val fieldsByDeclarationIndex = List(descriptor.elementsCount) { index ->
-            val name = descriptor.getElementName(index)
-            val annotations = descriptor.getElementAnnotations(index).filterIsInstance<SefKey>()
-            if (annotations.size > 1) reject("multiple @SefKey annotations on class field $name")
-            ClassFieldPlan(
-                name,
-                annotations.singleOrNull()?.let { encodeIntegerKey(name, it) } ?: encodeStringKey(name),
-                build(descriptor.getElementDescriptor(index), false, descriptorDepth),
-                index,
-            )
+        cache(descriptor, plan)
+        val fieldsByDeclarationIndex = insideHeadBoundary {
+            List(descriptor.elementsCount) { index ->
+                val name = descriptor.getElementName(index)
+                val annotations = descriptor.getElementAnnotations(index).filterIsInstance<SefKey>()
+                if (annotations.size > 1) reject("multiple @SefKey annotations on class field $name")
+                ClassFieldPlan(
+                    name,
+                    annotations.singleOrNull()?.let { encodeIntegerKey(name, it) } ?: encodeStringKey(name),
+                    build(descriptor.getElementDescriptor(index), false),
+                    index,
+                )
+            }
         }
         val fields = fieldsByDeclarationIndex.sortedWith { first, second ->
             compareUnsigned(first.encodedKey, second.encodedKey)

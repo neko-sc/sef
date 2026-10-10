@@ -11,6 +11,7 @@ import {
 	DecodeError,
 	duration,
 	encode,
+	EncodeError,
 	float32,
 	float64,
 	int8,
@@ -72,10 +73,18 @@ interface InvalidVLQVector {
 	description: string;
 }
 
+interface LimitVector {
+	name: string;
+	hex: string;
+	maxDepth: number;
+	valid: boolean;
+}
+
 interface ConformanceVectors {
 	revision: number;
 	valid: Vector[];
 	invalid: InvalidVector[];
+	limits: LimitVector[];
 	vlq: {
 		valid: VLQVector[];
 		invalid: InvalidVLQVector[];
@@ -373,6 +382,29 @@ describe('revision 1 conformance vectors', () => {
 		expect(() => validate(input)).toThrow(DecodeError);
 		expect(() => decode(raw, input)).toThrow(DecodeError);
 	});
+
+	test.each(vectors.limits)(
+		'applies maxDepth to limit vector $name',
+		({ hex, maxDepth, valid }) => {
+			const input = parseHex(hex);
+			const options = { maxDepth };
+			const unlimited = new RawValue(input, { maxDepth: 64 });
+			if (valid) {
+				expect(() => validate(input, options)).not.toThrow();
+				expect(decode(raw, input, options).bytes).toEqual(input);
+				expect(encode(raw, unlimited, options)).toEqual(input);
+				expect(encode(raw, decode(raw, input, { maxDepth: 64 }), options)).toEqual(input);
+			} else {
+				expect(() => validate(input, options)).toThrow(DecodeError);
+				expect(() => decode(raw, input, options)).toThrow(DecodeError);
+				expect(() => new RawValue(input, options)).toThrow(DecodeError);
+				expect(() => encode(raw, unlimited, options)).toThrow(EncodeError);
+				expect(() => encode(raw, decode(raw, input, { maxDepth: 64 }), options)).toThrow(
+					EncodeError
+				);
+			}
+		}
+	);
 
 	test.each(vectors.valid)('validates valid vector $name', ({ hex }) => {
 		expect(() => validate(parseHex(hex))).not.toThrow();

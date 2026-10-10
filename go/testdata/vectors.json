@@ -1655,6 +1655,120 @@
       "error": "reserved-type-byte"
     }
   ],
+  "limits": [
+    {
+      "name": "map-chain-max-depth-3",
+      "description": "three nested maps",
+      "hex": "41 01 31 01 61 41 01 31 01 61 41 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "map-chain-max-depth-2",
+      "description": "three nested maps",
+      "hex": "41 01 31 01 61 41 01 31 01 61 41 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "typed-array-chain-max-depth-3",
+      "description": "array(array(array(uint16)), [[[1]]])",
+      "hex": "40 40 40 11 01 01 01 01 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "typed-array-chain-max-depth-2",
+      "description": "array(array(array(uint16)), [[[1]]])",
+      "hex": "40 40 40 11 01 01 01 01 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "any-array-chain-max-depth-3",
+      "description": "three nested array(any), each head one level deep",
+      "hex": "40 02 01 40 02 01 40 02 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "any-array-chain-max-depth-2",
+      "description": "three nested array(any), each head one level deep",
+      "hex": "40 02 01 40 02 01 40 02 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "union-chain-max-depth-3",
+      "description": "three nested unions around uint8",
+      "hex": "42 01 61 42 01 61 42 01 61 10 07",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "union-chain-max-depth-2",
+      "description": "three nested unions around uint8",
+      "hex": "42 01 61 42 01 61 42 01 61 10 07",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "option-none-in-maps-max-depth-3",
+      "description": "option(uint8, None) inside two maps: None counts one level",
+      "hex": "41 01 31 01 61 41 01 31 01 61 03 10 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "option-none-in-maps-max-depth-2",
+      "description": "option(uint8, None) inside two maps: None counts one level",
+      "hex": "41 01 31 01 61 41 01 31 01 61 03 10 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "array-of-option-map-max-depth-3",
+      "description": "array(option(map), [Some({})]): option payloads under a descriptor count",
+      "hex": "40 03 41 01 01 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "array-of-option-map-max-depth-2",
+      "description": "array(option(map), [Some({})]): option payloads under a descriptor count",
+      "hex": "40 03 41 01 01 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "head-nesting-max-depth-3",
+      "description": "empty array(option(array(bool))): value depth 1, head nesting 3 counting the value's own type byte",
+      "hex": "40 03 40 01 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "head-nesting-max-depth-2",
+      "description": "empty array(option(array(bool))): value depth 1, head nesting 3 counting the value's own type byte",
+      "hex": "40 03 40 01 00",
+      "maxDepth": 2,
+      "valid": false
+    },
+    {
+      "name": "descriptor-not-added-to-depth-max-depth-3",
+      "description": "option(option(option(uint8)), None) inside two maps: value depth 3 and head nesting 3 are limited separately, not summed",
+      "hex": "41 01 31 01 61 41 01 31 01 61 03 03 03 10 00",
+      "maxDepth": 3,
+      "valid": true
+    },
+    {
+      "name": "descriptor-not-added-to-depth-max-depth-2",
+      "description": "option(option(option(uint8)), None) inside two maps: value depth 3 and head nesting 3 are limited separately, not summed",
+      "hex": "41 01 31 01 61 41 01 31 01 61 03 03 03 10 00",
+      "maxDepth": 2,
+      "valid": false
+    }
+  ],
   "vlq": {
     "valid": [
       {

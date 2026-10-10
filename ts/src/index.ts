@@ -2,11 +2,11 @@ import { DecodeError } from './errors.js';
 import { decodeWithSchema, skipValue } from './internal/decode.js';
 import { encodeWithSchema } from './internal/encode.js';
 import { Reader } from './internal/reader.js';
-import type { DecodeOptions } from './options.js';
+import { resolveEncodeMaxDepth, type DecodeOptions, type EncodeOptions } from './options.js';
 import type { Schema } from './schema.js';
 
 export { DecodeError, EncodeError } from './errors.js';
-export type { DecodeOptions } from './options.js';
+export type { DecodeOptions, EncodeOptions } from './options.js';
 export { RawValue } from './raw.js';
 export { f32 } from './scalars.js';
 export {
@@ -46,8 +46,8 @@ export function validate(input: Uint8Array, options?: DecodeOptions): void {
 	ensureConsumed(reader);
 }
 
-export function encode<T>(schema: Schema<T>, value: T): Uint8Array {
-	return encodeWithSchema(schema, value);
+export function encode<T>(schema: Schema<T>, value: T, options?: EncodeOptions): Uint8Array {
+	return encodeWithSchema(schema, value, resolveEncodeMaxDepth(options));
 }
 
 export function decode<T>(schema: Schema<T>, input: Uint8Array, options?: DecodeOptions): T {

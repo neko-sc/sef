@@ -3,7 +3,8 @@ package sef
 // Marshaler is implemented by types that provide their own SEF encoding.
 type Marshaler interface {
 	// MarshalSEF returns exactly one complete canonical SEF value. The encoder
-	// validates the result and rejects invalid output.
+	// validates the result and rejects invalid output, counting its depth at
+	// the embedding position against MarshalOptions.MaxDepth.
 	MarshalSEF() ([]byte, error)
 }
 

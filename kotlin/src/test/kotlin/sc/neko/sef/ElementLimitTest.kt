@@ -2,6 +2,7 @@ package sc.neko.sef
 
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
@@ -21,6 +22,19 @@ internal class ElementLimitTest {
         assertThrows(SefEncodingException::class.java) {
             limited.encodeToByteArray(serializer, value)
         }
+    }
+
+    @Test
+    fun embeddedRawElementsCountTowardTheEncodeTotal() {
+        val serializer = ListSerializer(SefRawSerializer)
+        val raw = SefRaw(VectorModel.hex("40 1A 00"))
+        val limited = Sef(SefConfiguration(maxTotalElements = 4))
+
+        assertThrows(SefDecodingException::class.java) {
+            limited.decodeFromByteArray(serializer, VectorModel.hex("40 02 02 40 1A 00 40 1A 00"))
+        }
+        assertThrows(SefDecodingException::class.java) { limited.encodeToByteArray(serializer, listOf(raw, raw)) }
+        assertArrayEquals(VectorModel.hex("40 02 01 40 1A 00"), limited.encodeToByteArray(serializer, listOf(raw)))
     }
 
     @Test

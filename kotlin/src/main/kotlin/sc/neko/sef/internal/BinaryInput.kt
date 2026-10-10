@@ -6,6 +6,8 @@ import sc.neko.sef.SefDecodingException
 internal class BinaryInput(
     internal val bytes: ByteArray,
     internal val configuration: SefConfiguration,
+    private var depth: Int = 0,
+    totalElements: Long = 0,
 ) {
     internal var offset: Int = 0
         private set
@@ -13,8 +15,8 @@ internal class BinaryInput(
     internal val remaining: Int
         get() = bytes.size - offset
 
-    private var depth: Int = 0
-    private var totalElements: Long = 0
+    internal var totalElements: Long = totalElements
+        private set
 
     internal fun chargeElements(count: Int) {
         totalElements += count.toLong() + 1
@@ -81,15 +83,22 @@ internal class BinaryInput(
         return value
     }
 
-    internal fun enter() {
-        depth++
+    internal fun enter(levels: Int = 1) {
+        depth += levels
         if (depth > configuration.maxDepth) {
             throw SefDecodingException(offset, "nesting exceeds depth limit ${configuration.maxDepth}")
         }
     }
 
-    internal fun leave() {
-        depth--
+    internal fun leave(levels: Int = 1) {
+        depth -= levels
+    }
+
+    /** Value-head nesting is limited on its own, never added to value depth (RFC 10.2.1). */
+    internal fun checkDescriptorDepth(descriptorDepth: Int) {
+        if (descriptorDepth > configuration.maxDepth) {
+            throw SefDecodingException(offset, "descriptor nesting exceeds depth limit ${configuration.maxDepth}")
+        }
     }
 
     internal fun copyRange(start: Int, end: Int): ByteArray = bytes.copyOfRange(start, end)

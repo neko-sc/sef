@@ -407,7 +407,7 @@ A union pairs a variant name with exactly one value. The wire format is open: an
 
 #### 4.10.2. Child Value
 
-The child is one complete self-describing SEF value, including its type byte. It may be of any value type, including another union. A union contributes one level toward the nesting depth limit, in addition to any levels contributed by its child.
+The child is one complete self-describing SEF value, including its type byte. It may be of any value type, including another union. A union adds one level of value depth; its child counts by its own type ([Section 10.2.1](#1021-nesting-depth)).
 
 `option(union)` (`03 42`) and `array(union)` (`40 42`) are valid descriptors. Under either descriptor, the union payload omits `0x42`, but its child remains a complete self-describing value.
 
@@ -450,7 +450,7 @@ A descriptor is terminated implicitly: the parser reads exactly one complete des
 
 A descriptor fully describes nested type structure down to its leaves — scalars, `map`, `union`, `any`, and tags. Payloads encoded under a descriptor therefore contain no descriptor bytes at any depth: a nested option contributes only its presence byte and payload, a nested typed array only its count and element payloads, and a nested union only its name and child value. Type bytes reappear only where a complete self-describing value starts (map keys, map values, `any` array elements, and union child values).
 
-Descriptor recursion counts toward the nesting depth limit ([Section 10.2](#102-recommended-limits)).
+Each option and array byte in a value's head (its type byte plus descriptor) counts toward that head's nesting, which the depth limit bounds separately from value depth ([Section 10.2.1](#1021-nesting-depth)).
 
 ### 5.2. The `any` Descriptor
 
@@ -576,7 +576,8 @@ An encoder MUST observe all of the following:
 6. **Well-formed unions.** Encoders MUST emit a non-empty, well-formed UTF-8 variant name and exactly one complete self-describing child value.
 7. **No untyped absence.** Every absent value is encoded as `option(T, None)` with `T` known from the schema. Values with no SEF mapping and no annotation (e.g. JavaScript `undefined`, an unannotated dynamic-language integer) MUST be rejected.
 8. **Map keys sorted before writing.** The encoder emits entries in canonical order ([Section 4.9.2](#492-key-ordering)) and MUST reject duplicate keys.
-9. **Cycle detection.** Encoders operating on graph-structured in-memory data MUST detect cycles and report an error rather than recurse indefinitely ([Section 10.3](#103-circular-references)).
+9. **Cycle detection.** Encoders operating on graph-structured in-memory data MUST detect cycles and report an error rather than recurse indefinitely ([Section 10.3](#103-circular-references)), at every depth limit they can be configured with.
+10. **Symmetric depth limits.** An encoder that enforces a nesting-depth limit MUST make it configurable and apply the rule of [Section 10.2.1](#1021-nesting-depth), counting a pre-encoded value it embeds from the depth where it is embedded, so that an encoder and a decoder configured with the same depth limit L agree on whether a value exceeds it. Other limits are enforced independently.
 
 Language-specific mapping tables (which native types are ambiguous and require annotation, per language) are maintained separately from this document and are non-normative; the rules above are the normative substance.
 
@@ -622,7 +623,7 @@ A conformant decoder structurally validates everything it parses. The complete s
 
 **Resource limits** ([Section 10](#10-limits))
 
-- Nesting depth, per-container element count, cumulative total-element count, or byte-length limits exceeded.
+- Value depth or value-head nesting ([Section 10.2.1](#1021-nesting-depth)), per-container element count, cumulative total-element count, or byte-length limits exceeded.
 
 Rejection MUST be total for the message: a decoder MUST NOT return partially decoded data alongside an error, and MUST NOT expose values from a message it ultimately rejects.
 
@@ -681,7 +682,7 @@ Implementations enforce resource limits with these RECOMMENDED defaults:
 
 | Limit                  | Default    | Notes                                                              |
 |------------------------|------------|--------------------------------------------------------------------|
-| Nesting depth          | 32         | typed arrays, maps, unions, options, and descriptor recursion all count |
+| Nesting depth          | 32         | bounds value depth and value-head nesting separately ([Section 10.2.1](#1021-nesting-depth)) |
 | Container elements     | 131,072    | per typed array or map                                             |
 | Total elements         | 262,144    | cumulative across containers and unions                            |
 | String/bytes/name length | 67,108,864 | 64 MiB per individual string, bytes value, or union name        |
@@ -691,6 +692,15 @@ The total-element budget is cumulative across the decoded message. Every typed a
 An unspecified limit uses its default. An explicitly configured non-positive limit is invalid, and implementations MUST reject that configuration rather than interpret it as unlimited. A language binding MAY use a language-specific zero-value idiom when omission cannot otherwise be represented; in Go, a zero-valued limit means "use default", and this exception MUST be documented by the implementation. Negative Go limits remain explicitly non-positive and invalid.
 
 Implementations MAY use different positive limits and MUST document them if they differ.
+
+#### 10.2.1. Nesting Depth
+
+The nesting-depth limit L bounds two counts. A decoder MUST reject a message in which either exceeds L:
+
+1. **Value depth.** The message starts at depth 0. Entering a map, a typed array, a union, or an option — Some or None, as a complete value or as a payload under a descriptor — adds one for the extent of its contents. Nothing else adds depth: union children, map keys and values, `any` elements, and option or array payloads count only through their own types.
+2. **Value-head nesting.** For each complete value, the number of option (`0x03`) and array (`0x40`) bytes in its head: its type byte plus descriptor. This count is never added to the value depth.
+
+Examples with L = 2: `40 40 11 00` (empty `array(array(uint16))`) is accepted, with depth 1 and head nesting 2. `03 03 03 10 00` is rejected for head nesting 3 although its depth is 1. `41 01 31 01 61 41 01 31 01 61 03 10 00` is rejected: two maps and a None reach depth 3.
 
 ### 10.3. Circular References
 
@@ -704,7 +714,7 @@ SEF represents trees, not graphs. Circular references cannot be expressed in wel
 
 - **VLQ accumulator overflow.** A stream of continuation bytes overflows a 32-bit accumulator before the maximum-value check fires. Decoders MUST use a wider accumulator or bounds-check before each shift ([Section 3.4.2](#342-maximum-value)).
 - **Count-based preallocation.** A container header may declare a count up to 2³² − 1 with no data behind it. Decoders MUST NOT allocate storage proportional to a declared count alone; they SHOULD bound allocation by the number of remaining input bytes divided by the minimum encoded element size, grow allocations incrementally, or both.
-- **Deep nesting.** Both value structure and type descriptors recurse; the depth limit ([Section 10.2](#102-recommended-limits)) MUST be enforced on both to bound stack use. Non-recursive decoder designs still MUST enforce the limit for interoperability.
+- **Deep nesting.** Both value structure and type descriptors recurse; the depth limit MUST be enforced on both, counted exactly as [Section 10.2.1](#1021-nesting-depth) defines, to bound stack use. Non-recursive decoder designs still MUST enforce the limit for interoperability: decoders configured with the same limit that count differently disagree on validity ([Section 11.2](#112-determinism-as-a-defense)).
 - **Decompression-style asymmetry.** SEF has no compression, but skipping unknown keys is O(size); an attacker can pad messages with large ignorable values. The container and length limits bound this.
 
 ### 11.2. Determinism as a Defense

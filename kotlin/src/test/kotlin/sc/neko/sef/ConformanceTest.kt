@@ -35,6 +35,28 @@ internal class ConformanceTest {
         }
 
     @TestFactory
+    fun limitVectors(): Stream<DynamicTest> =
+        VectorModel.limits.stream().map { vector ->
+            DynamicTest.dynamicTest(vector.name) {
+                val limited = Sef(SefConfiguration(maxDepth = vector.maxDepth))
+                val unlimited = SefRaw(vector.hex, Sef(SefConfiguration(maxDepth = 64)))
+                if (vector.valid) {
+                    limited.validate(vector.hex)
+                    assertArrayEquals(vector.hex, limited.decodeFromByteArray(SefRawSerializer, vector.hex).toByteArray())
+                    assertArrayEquals(vector.hex, limited.encodeToByteArray(SefRawSerializer, unlimited))
+                } else {
+                    assertThrows(SefDecodingException::class.java) { limited.validate(vector.hex) }
+                    assertThrows(SefDecodingException::class.java) {
+                        limited.decodeFromByteArray(SefRawSerializer, vector.hex)
+                    }
+                    assertThrows(SefDecodingException::class.java) {
+                        limited.encodeToByteArray(SefRawSerializer, unlimited)
+                    }
+                }
+            }
+        }
+
+    @TestFactory
     fun validVlqVectors(): Stream<DynamicTest> =
         VectorModel.vlqValid.stream().map { vector ->
             DynamicTest.dynamicTest(vector.value.toString()) {

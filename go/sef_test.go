@@ -78,7 +78,7 @@ func TestEncodeError_Taxonomy(t *testing.T) {
 	}
 	for _, call := range []func() error{
 		func() error { return Unmarshal([]byte{typeBool, 1}, true) },
-		func() error { return Options{MaxElements: -1}.Validate([]byte{typeBool, 1}) },
+		func() error { return UnmarshalOptions{MaxElements: -1}.Validate([]byte{typeBool, 1}) },
 	} {
 		var encodeError *EncodeError
 		assert.NotErrorAs(t, call(), &encodeError)
@@ -94,30 +94,30 @@ func TestUnmarshal_MaxDepthTyped(t *testing.T) {
 	outerData, err := Marshal(new(new(uint8(1))))
 	require.NoError(t, err)
 	var pointer **uint8
-	require.Error(t, Options{MaxDepth: 1}.Unmarshal(outerData, &pointer))
+	require.Error(t, UnmarshalOptions{MaxDepth: 1}.Unmarshal(outerData, &pointer))
 
 	nested, err := Marshal([][]uint64{{1}})
 	require.NoError(t, err)
 	var out [][]uint64
-	require.Error(t, Options{MaxDepth: 1}.Unmarshal(nested, &out))
+	require.Error(t, UnmarshalOptions{MaxDepth: 1}.Unmarshal(nested, &out))
 }
 
 func TestUnmarshal_MaxDepthTypedMapFastPath(t *testing.T) {
 	data, err := Marshal(map[string]*uint8{"value": new(uint8(1))})
 	require.NoError(t, err)
 	var out map[string]*uint8
-	assert.Error(t, Options{MaxDepth: 1}.Unmarshal(data, &out))
+	assert.Error(t, UnmarshalOptions{MaxDepth: 1}.Unmarshal(data, &out))
 }
 
-func TestOptions_NegativeLimits(t *testing.T) {
+func TestUnmarshalOptions_NegativeLimits(t *testing.T) {
 	tests := []struct {
 		name    string
-		options Options
+		options UnmarshalOptions
 	}{
-		{name: "depth", options: Options{MaxDepth: -1}},
-		{name: "elements", options: Options{MaxElements: -1}},
-		{name: "total elements", options: Options{MaxTotalElements: -1}},
-		{name: "byte length", options: Options{MaxByteLength: -1}},
+		{name: "depth", options: UnmarshalOptions{MaxDepth: -1}},
+		{name: "elements", options: UnmarshalOptions{MaxElements: -1}},
+		{name: "total elements", options: UnmarshalOptions{MaxTotalElements: -1}},
+		{name: "byte length", options: UnmarshalOptions{MaxByteLength: -1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,17 +128,17 @@ func TestOptions_NegativeLimits(t *testing.T) {
 	}
 }
 
-func TestOptions_MaxTotalElements(t *testing.T) {
+func TestUnmarshalOptions_MaxTotalElements(t *testing.T) {
 	data, err := Marshal([]any{[]uint16{1, 2}, []uint16{3, 4}})
 	require.NoError(t, err)
-	for _, validate := range []func(Options) error{
-		func(options Options) error { return options.Validate(data) },
-		func(options Options) error { var out any; return options.Unmarshal(data, &out) },
+	for _, validate := range []func(UnmarshalOptions) error{
+		func(options UnmarshalOptions) error { return options.Validate(data) },
+		func(options UnmarshalOptions) error { var out any; return options.Unmarshal(data, &out) },
 	} {
-		require.Error(t, validate(Options{MaxElements: 3, MaxTotalElements: 8}))
-		require.NoError(t, validate(Options{MaxElements: 3, MaxTotalElements: 9}))
-		require.NoError(t, validate(Options{MaxElements: 5}), "default total is twice MaxElements")
-		require.Error(t, validate(Options{MaxElements: 4}), "default total is twice MaxElements")
+		require.Error(t, validate(UnmarshalOptions{MaxElements: 3, MaxTotalElements: 8}))
+		require.NoError(t, validate(UnmarshalOptions{MaxElements: 3, MaxTotalElements: 9}))
+		require.NoError(t, validate(UnmarshalOptions{MaxElements: 5}), "default total is twice MaxElements")
+		require.Error(t, validate(UnmarshalOptions{MaxElements: 4}), "default total is twice MaxElements")
 	}
 }
 
@@ -154,14 +154,14 @@ func TestUnmarshal_FastPathRewindRestoresTotalElements(t *testing.T) {
 	data, err := Marshal(source{A: []uint16{1}, C: 2})
 	require.NoError(t, err)
 	var out target
-	err = Options{MaxTotalElements: 6}.Unmarshal(data, &out)
+	err = UnmarshalOptions{MaxTotalElements: 6}.Unmarshal(data, &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `missing field "b"`)
 	assert.NotContains(t, err.Error(), "total element limit")
 }
 
 func TestDecodeState_CheckLengthPlatformOverflow(t *testing.T) {
-	d := &decodeState{options: Options{}.resolved()}
+	d := &decodeState{options: UnmarshalOptions{}.resolved()}
 	if uint64(math.MaxInt) == math.MaxUint64 {
 		t.Skip("VLQ values cannot exceed int on 64-bit platforms")
 	}
@@ -435,7 +435,7 @@ func TestUnmarshal_UnknownKeys(t *testing.T) {
 	require.NoError(t, Unmarshal(data, &out), "ignore mode skips unknown keys")
 	assert.Equal(t, "x", out.B)
 
-	assert.Error(t, Options{RejectUnknownKeys: true}.Unmarshal(data, &out))
+	assert.Error(t, UnmarshalOptions{RejectUnknownKeys: true}.Unmarshal(data, &out))
 }
 
 func TestUnmarshal_MissingField(t *testing.T) {
@@ -491,20 +491,20 @@ func TestRaw_PassThrough(t *testing.T) {
 	assert.Error(t, err, "invalid Raw bytes are rejected at encode time")
 }
 
-func TestOptions_Limits(t *testing.T) {
+func TestUnmarshalOptions_Limits(t *testing.T) {
 	data, err := Marshal("hello")
 	require.NoError(t, err)
-	require.Error(t, Options{MaxByteLength: 4}.Validate(data))
-	require.NoError(t, Options{MaxByteLength: 5}.Validate(data))
+	require.Error(t, UnmarshalOptions{MaxByteLength: 4}.Validate(data))
+	require.NoError(t, UnmarshalOptions{MaxByteLength: 5}.Validate(data))
 
 	nested, err := Marshal([]any{[]any{[]any{uint8(1)}}})
 	require.NoError(t, err)
-	require.Error(t, Options{MaxDepth: 2}.Validate(nested))
-	require.NoError(t, Options{MaxDepth: 3}.Validate(nested))
+	require.Error(t, UnmarshalOptions{MaxDepth: 2}.Validate(nested))
+	require.NoError(t, UnmarshalOptions{MaxDepth: 3}.Validate(nested))
 
 	list, err := Marshal([]uint8{1, 2, 3})
 	require.NoError(t, err)
-	assert.Error(t, Options{MaxByteLength: 2}.Validate(list))
+	assert.Error(t, UnmarshalOptions{MaxByteLength: 2}.Validate(list))
 }
 
 func TestMarshal_IntegerKeyOrder(t *testing.T) {
@@ -678,16 +678,16 @@ func TestUnmarshal_InvalidTarget(t *testing.T) {
 	assert.Error(t, Unmarshal(data, (*uint8)(nil)), "nil pointer target")
 }
 
-func TestOptions_LimitsOnUnmarshal(t *testing.T) {
+func TestUnmarshalOptions_LimitsOnUnmarshal(t *testing.T) {
 	list, err := Marshal([]uint32{1, 2, 3})
 	require.NoError(t, err)
 	var out []uint32
-	require.Error(t, Options{MaxElements: 2}.Unmarshal(list, &out))
-	require.NoError(t, Options{MaxElements: 3}.Unmarshal(list, &out))
+	require.Error(t, UnmarshalOptions{MaxElements: 2}.Unmarshal(list, &out))
+	require.NoError(t, UnmarshalOptions{MaxElements: 3}.Unmarshal(list, &out))
 
 	nested, err := Marshal([]any{[]any{[]any{uint8(1)}}})
 	require.NoError(t, err)
 	var anyOut any
-	require.Error(t, Options{MaxDepth: 2}.Unmarshal(nested, &anyOut))
-	require.NoError(t, Options{MaxDepth: 3}.Unmarshal(nested, &anyOut))
+	require.Error(t, UnmarshalOptions{MaxDepth: 2}.Unmarshal(nested, &anyOut))
+	require.NoError(t, UnmarshalOptions{MaxDepth: 3}.Unmarshal(nested, &anyOut))
 }

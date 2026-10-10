@@ -115,19 +115,29 @@ func buildRegisteredUnionEncodePlan(p *encodePlan, t reflect.Type) {
 		if !ok {
 			return encodeErrorf("sef: dynamic type %s is not registered for union %s", value.Type(), t)
 		}
-		if entry.pointer {
-			if value.IsNil() {
-				return encodeErrorf("sef: cannot encode nil pointer variant %s for union %s", value.Type(), t)
-			}
-			value = value.Elem()
-		}
 		e.buf = append(e.buf, entry.variant.encodedName...)
 		if err := e.enter(); err != nil {
 			return err
 		}
-		if err := entry.plan.full(e, value); err != nil {
+		if !entry.pointer {
+			if err := entry.plan.full(e, value); err != nil {
+				return err
+			}
+			e.depth--
+			return nil
+		}
+		if value.IsNil() {
+			return encodeErrorf("sef: cannot encode nil pointer variant %s for union %s", value.Type(), t)
+		}
+		// A pointer variant is dereferenced here rather than by an option plan,
+		// so it must join the cycle tracking itself.
+		if err := e.beginVisit(value); err != nil {
 			return err
 		}
+		if err := entry.plan.full(e, value.Elem()); err != nil {
+			return err
+		}
+		e.endVisit(value)
 		e.depth--
 		return nil
 	}
@@ -154,7 +164,7 @@ func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
 			e.buf = e.buf[:start]
 			return err
 		}
-		if err := Validate(data); err != nil {
+		if err := e.embedded(data).validateMessage(); err != nil {
 			e.buf = e.buf[:start]
 			return errors.Join(encodeErrorf("sef: %s.MarshalSEF returned an invalid value", marshalerValue.Type()), err)
 		}
@@ -204,7 +214,7 @@ func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 		p.payload, p.full = encodeAnyValue, encodeAnyValue
 		return
 	}
-	head, err := descriptorForOrdinary(t, 0)
+	head, err := descriptorForOrdinary(t)
 	if err != nil {
 		p.fail(err)
 		return
@@ -220,7 +230,11 @@ func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 		p.full = fused
 		return
 	}
+	descriptorDepth := len(head) - 1
 	p.full = func(e *encodeState, v reflect.Value) error {
+		if err := e.checkDescriptorDepth(descriptorDepth, t); err != nil {
+			return err
+		}
 		e.buf = append(e.buf, head...)
 		return payload(e, v)
 	}
@@ -428,12 +442,24 @@ func buildEncodePayload(t reflect.Type) (encodeFunc, error) {
 	case reflect.Pointer:
 		inner := encodePlanLocked(t.Elem())
 		return func(e *encodeState, v reflect.Value) error {
+			if err := e.enter(); err != nil {
+				return err
+			}
 			if v.IsNil() {
 				e.buf = append(e.buf, 0)
+				e.depth--
 				return nil
 			}
 			e.buf = append(e.buf, 1)
-			return inner.payload(e, v.Elem())
+			if err := e.beginVisit(v); err != nil {
+				return err
+			}
+			if err := inner.payload(e, v.Elem()); err != nil {
+				return err
+			}
+			e.endVisit(v)
+			e.depth--
+			return nil
 		}, nil
 	case reflect.Slice:
 		if t.Elem().Kind() == reflect.Uint8 {
@@ -481,11 +507,15 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 	if bulkCopyable(elementType) {
 		size := int(elementType.Size())
 		return func(e *encodeState, v reflect.Value) error {
+			if err := e.enter(); err != nil {
+				return err
+			}
 			n := v.Len()
 			e.buf = appendVLQ(e.buf, uint64(n))
 			if n > 0 {
 				e.buf = append(e.buf, unsafe.Slice((*byte)(v.UnsafePointer()), n*size)...)
 			}
+			e.depth--
 			return nil
 		}
 	}
@@ -546,11 +576,15 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 		}
 		n := v.Len()
 		e.buf = appendVLQ(e.buf, uint64(n))
+		if err := e.beginVisit(v); err != nil {
+			return err
+		}
 		for i := range n {
 			if err := elem.payload(e, v.Index(i)); err != nil {
 				return err
 			}
 		}
+		e.endVisit(v)
 		e.depth--
 		return nil
 	}
@@ -647,9 +681,14 @@ func buildMapPayload(t reflect.Type) (encodeFunc, error) {
 		// Encode pairs into a scratch state, then emit them sorted by their
 		// complete encoded key bytes (RFC §4.9.2). SetIterKey/SetIterValue
 		// reuse one pair of temporaries across all entries.
+		if err := e.beginVisit(v); err != nil {
+			return err
+		}
 		scratch := getEncodeState()
 		defer putEncodeState(scratch)
 		scratch.depth = e.depth
+		scratch.maxDepth = e.maxDepth
+		scratch.visiting = e.visiting
 		key := reflect.New(keyType).Elem()
 		value := reflect.New(elementType).Elem()
 		pairs := scratch.pairs[:0]
@@ -690,6 +729,7 @@ func buildMapPayload(t reflect.Type) (encodeFunc, error) {
 		for _, pair := range pairs {
 			e.buf = append(e.buf, scratch.buf[pair.keyStart:pair.valueEnd]...)
 		}
+		e.endVisit(v)
 		e.depth--
 		return nil
 	}, nil
@@ -705,41 +745,56 @@ type encodeField struct {
 	steps  []structFieldStep
 }
 
+// endVisits pairs the visits recorded for the embedded pointers on the
+// field's path within the embedder struct type.
+func (f *encodeField) endVisits(e *encodeState, v reflect.Value, embedder reflect.Type) {
+	for _, step := range f.steps {
+		v = v.Field(step.index)
+		if step.pointer {
+			delete(e.visiting, visitKey{pointer: v.UnsafePointer(), typ: step.typ, embedder: embedder})
+			v = v.Elem()
+		}
+	}
+}
+
 func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 	fields, err := structFields(t)
 	if err != nil {
 		return nil, err
 	}
 	encodeFields := make([]encodeField, len(fields))
+	// descriptorDepth is the deepest fused field head. Every field is always
+	// written, so one check per struct matches the decoder's per-field check.
+	descriptorDepth := 0
 	for i, field := range fields {
 		fieldType := field.steps[len(field.steps)-1].typ
 		fieldPlan := encodePlanLocked(fieldType)
 		if fieldPlan.err != nil {
 			return nil, fieldPlan.err
 		}
+		head, fn := fieldPlan.head, fieldPlan.payload
 		switch {
 		case fieldPlan.payload == nil:
 			// In-progress plan: this field type recursively contains t. Its
 			// kind guarantees a static head (interface and Raw plans never
 			// recurse), so fuse the descriptor and defer the function read
 			// to encode time, when the build has completed.
-			head, err := descriptorFor(fieldType, 0)
-			if err != nil {
+			if head, err = descriptorFor(fieldType); err != nil {
 				return nil, err
 			}
-			encodeFields[i] = encodeField{
-				prefix: append(append([]byte(nil), field.key...), head...),
-				fn:     func(e *encodeState, v reflect.Value) error { return fieldPlan.payload(e, v) },
-				steps:  field.steps,
-			}
-		case fieldPlan.head != nil:
-			encodeFields[i] = encodeField{prefix: append(append([]byte(nil), field.key...), fieldPlan.head...), fn: fieldPlan.payload, steps: field.steps}
-		default:
+			fn = func(e *encodeState, v reflect.Value) error { return fieldPlan.payload(e, v) }
+		case head == nil:
 			encodeFields[i] = encodeField{prefix: field.key, fn: fieldPlan.full, steps: field.steps}
+			continue
 		}
+		descriptorDepth = max(descriptorDepth, len(head)-1)
+		encodeFields[i] = encodeField{prefix: append(append([]byte(nil), field.key...), head...), fn: fn, steps: field.steps}
 	}
 	countVLQ := appendVLQ(nil, uint64(len(encodeFields)))
 	return func(e *encodeState, v reflect.Value) error {
+		if err := e.checkDescriptorDepth(descriptorDepth, t); err != nil {
+			return err
+		}
 		if err := e.enter(); err != nil {
 			return err
 		}
@@ -753,12 +808,24 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 					if value.IsNil() {
 						return encodeErrorf("sef: cannot encode nil embedded pointer %s", step.typ)
 					}
+					// Embedded pointers bypass the option plan's cycle
+					// tracking, so they join it here, keyed by t: the same
+					// referent flattened into another struct may encode a
+					// different, finite set of its fields.
+					if e.depth > defaultMaxDepth {
+						if err := e.recordVisit(visitKey{pointer: value.UnsafePointer(), typ: step.typ, embedder: t}); err != nil {
+							return err
+						}
+					}
 					value = value.Elem()
 				}
 			}
 			e.buf = append(e.buf, field.prefix...)
 			if err := field.fn(e, value); err != nil {
 				return err
+			}
+			if e.depth > defaultMaxDepth {
+				field.endVisits(e, v, t)
 			}
 		}
 		e.depth--

@@ -19,7 +19,8 @@ import (
 
 // The conformance suite consumes testdata/vectors.json (see tests/README.md):
 // every valid vector must encode to exactly its hex and decode back to its
-// value; every invalid vector must be rejected outright.
+// value; every invalid vector must be rejected outright; every limits vector
+// must be accepted under its maxDepth exactly when it is marked valid.
 
 type vectorDocument struct {
 	Revision int `json:"revision"`
@@ -35,6 +36,13 @@ type vectorDocument struct {
 		Hex         string `json:"hex"`
 		Error       string `json:"error"`
 	} `json:"invalid"`
+	Limits []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Hex         string `json:"hex"`
+		MaxDepth    int    `json:"maxDepth"`
+		Valid       bool   `json:"valid"`
+	} `json:"limits"`
 	VLQ struct {
 		Valid []struct {
 			Value string `json:"value"`
@@ -288,6 +296,39 @@ func TestConformance_Invalid(t *testing.T) {
 	}
 }
 
+func TestConformance_Limits(t *testing.T) {
+	document := loadVectors(t)
+	require.NotEmpty(t, document.Limits)
+	for _, tt := range document.Limits {
+		t.Run(tt.Name, func(t *testing.T) {
+			data := spacedHexBytes(t, tt.Hex)
+			decoder := UnmarshalOptions{MaxDepth: tt.MaxDepth}
+			check := func(err error, operation string) {
+				t.Helper()
+				if tt.Valid {
+					assert.NoError(t, err, "%s: %s", operation, tt.Description)
+				} else {
+					assert.Error(t, err, "%s: %s", operation, tt.Description)
+				}
+			}
+			check(decoder.Validate(data), "Validate")
+			var decoded any
+			check(decoder.Unmarshal(data, &decoded), "Unmarshal")
+			// The encoder applies the same rule: a value decoded without the
+			// limit re-encodes under it exactly when the bytes are valid.
+			require.NoError(t, UnmarshalOptions{MaxDepth: 64}.Unmarshal(data, &decoded))
+			encoder := MarshalOptions{MaxDepth: tt.MaxDepth}
+			encoded, err := encoder.Marshal(decoded)
+			check(err, "Marshal")
+			if tt.Valid {
+				assert.Equal(t, data, encoded)
+			}
+			_, err = encoder.Marshal(Raw(data))
+			check(err, "Marshal(Raw)")
+		})
+	}
+}
+
 func TestConformance_VLQ(t *testing.T) {
 	document := loadVectors(t)
 	for _, tt := range document.VLQ.Valid {
@@ -296,7 +337,7 @@ func TestConformance_VLQ(t *testing.T) {
 			require.NoError(t, err)
 			expected := spacedHexBytes(t, tt.Hex)
 			assert.Equal(t, expected, appendVLQ(nil, n))
-			d := &decodeState{data: expected, options: Options{}.resolved()}
+			d := &decodeState{data: expected, options: UnmarshalOptions{}.resolved()}
 			got, err := d.readVLQ()
 			require.NoError(t, err)
 			assert.Equal(t, n, got)
@@ -305,7 +346,7 @@ func TestConformance_VLQ(t *testing.T) {
 	}
 	for _, tt := range document.VLQ.Invalid {
 		t.Run("invalid-"+strings.ReplaceAll(tt.Hex, " ", ""), func(t *testing.T) {
-			d := &decodeState{data: spacedHexBytes(t, tt.Hex), options: Options{}.resolved()}
+			d := &decodeState{data: spacedHexBytes(t, tt.Hex), options: UnmarshalOptions{}.resolved()}
 			_, err := d.readVLQ()
 			assert.Error(t, err, tt.Description)
 		})

@@ -279,7 +279,7 @@ func buildDecodePlanWith(p *decodePlan, t reflect.Type, planFor decodePlanForFun
 		p.minPayload = 2
 		return
 	}
-	head, err := descriptorFor(t, 0)
+	head, err := descriptorFor(t)
 	if err != nil {
 		p.fail(err)
 		return
@@ -848,14 +848,14 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 	valueAt, _ := buildDecodePayloadAt(elementType, planFor)
 	var keyHead, valueHead []byte
 	if keyAt != nil {
-		if h, err := descriptorFor(keyType, 0); err == nil {
+		if h, err := descriptorFor(keyType); err == nil {
 			keyHead = h
 		} else {
 			keyAt = nil
 		}
 	}
 	if valueAt != nil {
-		if h, err := descriptorFor(elementType, 0); err == nil {
+		if h, err := descriptorFor(elementType); err == nil {
 			valueHead = h
 		} else {
 			valueAt = nil
@@ -1004,12 +1004,15 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 			}
 			continue
 		}
-		head, err := descriptorFor(fieldType, 0)
+		head, err := descriptorFor(fieldType)
 		if err != nil {
 			return nil, err
 		}
 		decodeFields[i].prefix = append(append([]byte(nil), field.key...), head...)
 		decodeFields[i].full = func(d *decodeState, p unsafe.Pointer) error {
+			if decodeFields[i].descriptorDepth > d.options.MaxDepth {
+				return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
+			}
 			if !bytes.HasPrefix(d.data[d.offset:], head) {
 				return d.errorf("wire type does not match target %s (expected type bytes % X)", fieldType, head)
 			}

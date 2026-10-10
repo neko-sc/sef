@@ -6,6 +6,10 @@ export interface DecodeOptions {
 	maxByteLength?: number;
 }
 
+export interface EncodeOptions {
+	maxDepth?: number;
+}
+
 export interface ResolvedDecodeOptions {
 	rejectUnknownKeys: boolean;
 	maxDepth: number;
@@ -43,6 +47,10 @@ export function resolveDecodeOptions(options?: DecodeOptions): ResolvedDecodeOpt
 		),
 		maxByteLength: resolveLimit(options.maxByteLength, DEFAULT_MAX_BYTE_LENGTH, 'maxByteLength')
 	};
+}
+
+export function resolveEncodeMaxDepth(options?: EncodeOptions): number {
+	return resolveLimit(options?.maxDepth, DEFAULT_MAX_DEPTH, 'maxDepth');
 }
 
 function resolveLimit(value: number | undefined, fallback: number, name: string): number {

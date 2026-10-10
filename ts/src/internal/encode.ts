@@ -1,7 +1,7 @@
 import { Time } from '@neko-sc/time';
 import { UUID } from '@neko-sc/uuid';
 import { EncodeError } from '../errors.js';
-import { RawValue, rawValueBytes } from '../raw.js';
+import { RawValue, rawValueContents } from '../raw.js';
 import type { Schema } from '../schema.js';
 import { compareEncodedBytes } from './map.js';
 import { descriptorForSchema, metaFor, resolveLazySchema } from './schema-meta.js';
@@ -13,7 +13,6 @@ const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_UINT64 = (1n << 64n) - 1n;
 const CANONICAL_NAN_FLOAT32 = 0x7fc0_0000;
 const CANONICAL_NAN_FLOAT64 = 0x7ff8_0000_0000_0000n;
-const MAX_ENCODE_DEPTH = 32;
 const NATIVE_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 interface EncodeState {
@@ -21,6 +20,7 @@ interface EncodeState {
 	readonly path: (string | number)[];
 	readonly active: WeakSet<object>;
 	depth: number;
+	maxDepth: number;
 }
 
 type ActiveEncodeState = EncodeState & { writer: Writer };
@@ -59,15 +59,17 @@ export function setStructCodegenFallbackForTest(forceFallback: boolean): void {
 	forceStructCodegenFallback = forceFallback;
 }
 
-export function encodeWithSchema<T>(schema: Schema<T>, value: T): Uint8Array {
+export function encodeWithSchema<T>(schema: Schema<T>, value: T, maxDepth: number): Uint8Array {
 	const writer = acquireWriter();
 	const state = statePool.pop() ?? {
 		writer: undefined,
 		path: [],
 		active: new WeakSet<object>(),
-		depth: 0
+		depth: 0,
+		maxDepth
 	};
 	state.writer = writer;
+	state.maxDepth = maxDepth;
 	try {
 		writeValue(state as ActiveEncodeState, schema, value);
 	} catch (error) {
@@ -110,21 +112,25 @@ function getValueWriter(schema: Schema<unknown>): PayloadWriter {
 		writer = writeRaw;
 	} else if (meta.kind === 'any') {
 		writer = (state) => fail(state, 'any is descriptor-only; use raw for a dynamic value');
-	} else if (
-		(meta.kind === 'option' || meta.kind === 'array') &&
-		descriptorDepth(schema) > MAX_ENCODE_DEPTH
-	) {
-		writer = (state) => fail(state, `descriptor nesting exceeds depth limit ${MAX_ENCODE_DEPTH}`);
 	} else {
 		const descriptor = descriptorForSchema(schema);
 		if (descriptor === undefined) {
 			writer = (state) => fail(state, `schema ${meta.kind} has no value descriptor`);
 		} else {
 			const payload = getPayloadWriter(schema);
-			writer = (state, value) => {
+			const descriptorDepth = descriptor.length - 1;
+			const writeDescribed: PayloadWriter = (state, value) => {
 				state.writer.bytes(descriptor);
 				payload(state, value);
 			};
+			// Limits are at least 1, so heads one level deep never need the check.
+			writer =
+				descriptorDepth <= 1
+					? writeDescribed
+					: (state, value) => {
+							checkDescriptorDepth(state, descriptorDepth);
+							writeDescribed(state, value);
+						};
 		}
 	}
 	valueWriterCache.set(schema, writer);
@@ -283,12 +289,14 @@ function getPayloadWriter(schema: Schema<unknown>): PayloadWriter {
 		case 'option': {
 			const inner = getPayloadWriter(meta.child);
 			writer = (state, value) => {
+				enterDepth(state);
 				if (value === null) {
 					state.writer.u8(0);
-					return;
+				} else {
+					state.writer.u8(1);
+					inner(state, value);
 				}
-				state.writer.u8(1);
-				inner(state, value);
+				state.depth--;
 			};
 			break;
 		}
@@ -316,9 +324,16 @@ function getPayloadWriter(schema: Schema<unknown>): PayloadWriter {
 			};
 			break;
 		}
-		case 'struct':
-			writer = compileStructWriter(schema);
+		case 'struct': {
+			// Compiled on first use, like arrays and maps, so nested structs compile
+			// one level per value level and a deep schema meets the depth limit
+			// instead of overflowing the stack.
+			let compiled: PayloadWriter | undefined;
+			writer = (state, value) => {
+				(compiled ??= compileStructWriter(schema))(state, value);
+			};
 			break;
+		}
 		case 'union':
 			writer = (state, value) => writeUnion(state, schema, value);
 			break;
@@ -346,8 +361,12 @@ function compileStructWriter(schema: Schema<unknown>): PayloadWriter {
 	if (meta.kind !== 'struct') {
 		throw new TypeError('expected a struct schema');
 	}
+	// Every field is always written, so checking the deepest field head once
+	// per struct matches the decoder's per-field check.
+	let descriptorDepth = 0;
 	const fields: CompiledStructField[] = meta.fields.map((field) => {
 		const descriptor = descriptorForSchema(field.schema);
+		descriptorDepth = Math.max(descriptorDepth, (descriptor?.length ?? 1) - 1);
 		return {
 			name: field.name,
 			prefix:
@@ -360,6 +379,18 @@ function compileStructWriter(schema: Schema<unknown>): PayloadWriter {
 					: getPayloadWriter(field.schema)
 		};
 	});
+	const writer = compileStructFieldWriter(fields);
+	// Limits are at least 1, so heads one level deep never need the check.
+	if (descriptorDepth <= 1) {
+		return writer;
+	}
+	return (state, value) => {
+		checkDescriptorDepth(state, descriptorDepth);
+		writer(state, value);
+	};
+}
+
+function compileStructFieldWriter(fields: readonly CompiledStructField[]): PayloadWriter {
 	if (forceStructCodegenFallback || structCodegenUnavailable) {
 		return createStructWriterFallback(fields);
 	}
@@ -744,7 +775,13 @@ function writeRaw(state: ActiveEncodeState, value: unknown): void {
 	if (!(value instanceof RawValue)) {
 		fail(state, 'raw value must be a RawValue');
 	}
-	state.writer.bytes(rawValueBytes(value));
+	// The embedded value counts from the depth where it is embedded (RFC 10.2.1).
+	const { bytes, nesting } = rawValueContents(value);
+	if (state.depth + nesting.depth > state.maxDepth) {
+		fail(state, `nesting exceeds depth limit ${state.maxDepth}`);
+	}
+	checkDescriptorDepth(state, nesting.descriptorDepth);
+	state.writer.bytes(bytes);
 }
 
 function withContainer(state: ActiveEncodeState, value: object, encode: () => void): void {
@@ -760,30 +797,27 @@ function enterContainer(state: ActiveEncodeState, value: object): void {
 	if (state.active.has(value)) {
 		fail(state, 'circular reference');
 	}
-	state.depth++;
-	if (state.depth > MAX_ENCODE_DEPTH) {
-		state.depth--;
-		fail(state, `nesting exceeds depth limit ${MAX_ENCODE_DEPTH}`);
-	}
+	enterDepth(state);
 	state.active.add(value);
+}
+
+function enterDepth(state: ActiveEncodeState): void {
+	state.depth++;
+	if (state.depth > state.maxDepth) {
+		state.depth--;
+		fail(state, `nesting exceeds depth limit ${state.maxDepth}`);
+	}
+}
+
+function checkDescriptorDepth(state: ActiveEncodeState, depth: number): void {
+	if (depth > state.maxDepth) {
+		fail(state, `descriptor nesting exceeds depth limit ${state.maxDepth}`);
+	}
 }
 
 function leaveContainer(state: ActiveEncodeState, value: object): void {
 	state.active.delete(value);
 	state.depth--;
-}
-
-function descriptorDepth(schema: Schema<unknown>): number {
-	let depth = 0;
-	let current = schema;
-	while (true) {
-		const meta = metaFor(resolveLazySchema(current));
-		if (meta.kind !== 'option' && meta.kind !== 'array') {
-			return depth;
-		}
-		depth++;
-		current = meta.child;
-	}
 }
 
 function fail(state: ActiveEncodeState, message: string): never {

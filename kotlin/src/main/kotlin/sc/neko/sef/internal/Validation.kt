@@ -26,6 +26,7 @@ internal fun skipPayload(input: BinaryInput, descriptor: SefDescriptor) {
         is SefDescriptor.Scalar -> skipScalarPayload(input, descriptor.typeCode)
         SefDescriptor.Any -> skipValue(input)
         is SefDescriptor.Option -> {
+            input.enter()
             when (val presence = input.readByte()) {
                 0 -> Unit
                 1 -> skipPayload(input, descriptor.inner)
@@ -34,6 +35,7 @@ internal fun skipPayload(input: BinaryInput, descriptor: SefDescriptor) {
                     "invalid option presence byte 0x${presence.hexByte()}",
                 )
             }
+            input.leave()
         }
         is SefDescriptor.Array -> {
             val count = readLength(input, input.configuration.maxElements, "element count")

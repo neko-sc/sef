@@ -449,6 +449,107 @@ INVALID = [
 ]
 
 # ---------------------------------------------------------------------------
+# Depth-limit vectors (RFC 10.2.1). Each case is encoded once and emitted twice:
+# with maxDepth equal to the nesting it requires (valid) and one below it
+# (invalid). The required nesting is computed by the reference rule below.
+# ---------------------------------------------------------------------------
+
+
+def payload_depth(v: dict) -> tuple[int, int]:
+    """(value depth, deepest value head) of a payload. Maps, typed arrays,
+    unions, and options (Some or None) each add one level of value depth."""
+    t = v["type"]
+    if t == "option":
+        depth, heads = (0, 0) if v["value"] is None else payload_depth(v["value"])
+        return 1 + depth, heads
+    if t == "array":
+        children = [value_depth(e) if v["element_type"]["type"] == "any" else payload_depth(e)
+                    for e in v["elements"]]
+    elif t == "map":
+        children = [value_depth(node) for entry in v["entries"] for node in (entry["key"], entry["value"])]
+    elif t == "union":
+        children = [value_depth(v["value"])]
+    else:
+        return 0, 0
+    return 1 + max((d for d, _ in children), default=0), max((h for _, h in children), default=0)
+
+
+def value_depth(v: dict) -> tuple[int, int]:
+    """(value depth, deepest value head) of a complete value. Every byte of
+    the head (type byte plus descriptor) but the last is an option or array."""
+    depth, heads = payload_depth(v)
+    return depth, max(heads, len(descriptor(v)) - 1)
+
+
+def nest_maps(count: int, inner: dict) -> dict:
+    for _ in range(count):
+        inner = T("map", entries=[{"key": T("string", value="a"), "value": inner}])
+    return inner
+
+
+def nest_any_arrays(count: int) -> dict:
+    node = T("array", element_type=T("any"), elements=[])
+    for _ in range(count - 1):
+        node = T("array", element_type=T("any"), elements=[node])
+    return node
+
+
+def nest_unions(count: int, inner: dict) -> dict:
+    for _ in range(count):
+        inner = T("union", variant="a", value=inner)
+    return inner
+
+
+def option_type(levels: int, inner: dict) -> dict:
+    for _ in range(levels):
+        inner = T("option", inner_type=inner)
+    return inner
+
+
+def array_type(levels: int, inner: dict) -> dict:
+    for _ in range(levels):
+        inner = T("array", element_type=inner)
+    return inner
+
+
+U8 = T("uint8")
+U16 = T("uint16")
+
+LIMITS = [
+    ("map-chain", "three nested maps", nest_maps(2, T("map", entries=[]))),
+    ("typed-array-chain", "array(array(array(uint16)), [[[1]]])",
+     T("array", element_type=array_type(2, U16), elements=[
+         T("array", element_type=array_type(1, U16), elements=[
+             T("array", element_type=U16, elements=[T("uint16", value="1")])])])),
+    ("any-array-chain", "three nested array(any), each head one level deep", nest_any_arrays(3)),
+    ("union-chain", "three nested unions around uint8", nest_unions(3, T("uint8", value="7"))),
+    ("option-none-in-maps", "option(uint8, None) inside two maps: None counts one level",
+     nest_maps(2, T("option", inner_type=U8, value=None))),
+    ("array-of-option-map", "array(option(map), [Some({})]): option payloads under a descriptor count",
+     T("array", element_type=option_type(1, T("map")), elements=[
+         T("option", inner_type=T("map"), value=T("map", entries=[]))])),
+    ("head-nesting", "empty array(option(array(bool))): value depth 1, head nesting 3 "
+     "counting the value's own type byte",
+     T("array", element_type=option_type(1, array_type(1, T("bool"))), elements=[])),
+    ("descriptor-not-added-to-depth", "option(option(option(uint8)), None) inside two maps: "
+     "value depth 3 and head nesting 3 are limited separately, not summed",
+     nest_maps(2, T("option", inner_type=option_type(2, U8), value=None))),
+]
+
+
+def limit_vectors() -> list[dict]:
+    vectors = []
+    for name, description, value in LIMITS:
+        required = max(value_depth(value))
+        assert required >= 2, f"{name}: needs a positive limit below its nesting"
+        data = spaced(encode(value))
+        for max_depth, valid in ((required, True), (required - 1, False)):
+            vectors.append({"name": f"{name}-max-depth-{max_depth}", "description": description,
+                            "hex": data, "maxDepth": max_depth, "valid": valid})
+    return vectors
+
+
+# ---------------------------------------------------------------------------
 # VLQ unit vectors (encoding-level; no SEF framing).
 # ---------------------------------------------------------------------------
 
@@ -475,6 +576,7 @@ def main() -> None:
             {"name": name, "description": description, "hex": hex_bytes, "error": error}
             for name, description, hex_bytes, error in INVALID
         ],
+        "limits": limit_vectors(),
         "vlq": {
             "valid": [{"value": str(n), "hex": spaced(vlq(n))} for n in VLQ_VALUES],
             "invalid": [{"hex": hex_bytes, "description": description}
@@ -484,7 +586,7 @@ def main() -> None:
     out = Path(__file__).parent / "vectors.json"
     out.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {out}: {len(VALID)} valid, {len(INVALID)} invalid, "
-          f"{len(VLQ_VALUES)}+{len(VLQ_INVALID)} vlq")
+          f"{2 * len(LIMITS)} limits, {len(VLQ_VALUES)}+{len(VLQ_INVALID)} vlq")
 
 
 if __name__ == "__main__":

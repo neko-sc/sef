@@ -9,6 +9,7 @@ An implementation passes the suite when:
 - **Decode**: for every entry in `valid`, decoding `hex` succeeds and yields the value described by `value`.
 - **Encode**: for every entry in `valid`, encoding the value described by `value` produces exactly `hex`.
 - **Reject**: for every entry in `invalid`, decoding `hex` fails for the whole message, with no partial results exposed. The `error` field names the category from RFC §8a; matching it is informative, not required — only the rejection is.
+- **Limits**: for every entry in `limits`, decoding `hex` with the nesting-depth limit set to `maxDepth` (RFC §10.2.1) succeeds when `valid` is true and fails otherwise. Each case appears twice: with `maxDepth` equal to the nesting it requires, and one below. An encoder that enforces depth limits (RFC §8, rule 10) accepts the value under `maxDepth` exactly when `valid` is true; embedding `hex` as a pre-encoded value is the schema-free way to check this.
 - **VLQ** (optional, for implementations exposing VLQ as a unit): entries in `vlq.valid` round-trip both directions; entries in `vlq.invalid` are rejected. These carry no SEF framing.
 
 ## Value representation
@@ -29,5 +30,7 @@ An implementation passes the suite when:
 | `timestamp` | `seconds`: decimal string; `nanoseconds`: number | |
 | `duration` | `nanoseconds`: decimal string | |
 | `uuid` | `value_hex`: 32 hex chars | RFC 9562 byte order |
+
+Limit entries carry `name`, `description`, `hex`, `maxDepth` (a positive integer), and `valid` (a JSON bool) instead of a `value` tree; `generate.py` computes `valid` from the RFC §10.2.1 rule.
 
 Hex strings in `hex` fields are uppercase, space-separated bytes; an empty string is zero bytes.

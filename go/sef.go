@@ -19,11 +19,12 @@
 // (or the field name), or fixed-width integer keys selected by key=; every
 // field is always written, and there is no omitempty,
 // because the wire format requires absent optional values to be written as
-// present-with-None. Embedded structs are not flattened: they encode under
-// their own field name like any other struct field.
+// present-with-None. Untagged embedded structs flatten into the containing
+// struct's key space; a tagged embedded field encodes under its tag.
 //
-// Marshal, MarshalAppend, Unmarshal, Validate, and Options methods are safe for
-// concurrent use.
+// MarshalOptions limits encoding depth; UnmarshalOptions configures decoding
+// limits and unknown-key handling. Marshal, MarshalAppend, Unmarshal,
+// Validate, and the methods of both option types are safe for concurrent use.
 package sef
 
 import (
@@ -35,8 +36,9 @@ import (
 )
 
 // Raw is a complete encoded SEF value carried verbatim, analogous to
-// json.RawMessage. Encoding validates the bytes and inserts them unchanged;
-// decoding captures the value's bytes. Raw preserves unknown fields through
+// json.RawMessage. Encoding validates the bytes, counting their depth at the
+// embedding position against MarshalOptions.MaxDepth, and inserts them
+// unchanged; decoding captures the value's bytes. Raw preserves unknown fields through
 // read-modify-write pipelines (RFC §9.4).
 type Raw []byte
 
@@ -51,14 +53,43 @@ func (k BytesKey) Bytes() []byte {
 	return []byte(k.data)
 }
 
-// Options configures decoding. The zero value uses the defaults below.
-// Encoding has no options: the encoding is fully determined by the value.
-type Options struct {
+// MarshalOptions configures encoding. The zero value uses the defaults below.
+// The options never change the bytes produced for a value; they only decide
+// whether it is accepted.
+type MarshalOptions struct {
+	// MaxDepth bounds value nesting and type descriptor nesting with the same
+	// accounting as UnmarshalOptions.MaxDepth (RFC §10.2.1), so output produced
+	// under MaxDepth N is accepted by a decoder with MaxDepth N as far as depth
+	// is concerned; the other decoder limits are not enforced when encoding.
+	// Raw and Marshaler output counts at the depth where it is embedded.
+	// Default 32.
+	MaxDepth int
+}
+
+func (o MarshalOptions) validate() error {
+	if o.MaxDepth < 0 {
+		return errors.New("sef: MaxDepth must not be negative")
+	}
+	return nil
+}
+
+func (o MarshalOptions) resolvedMaxDepth() int {
+	if o.MaxDepth == 0 {
+		return defaultMaxDepth
+	}
+	return o.MaxDepth
+}
+
+// UnmarshalOptions configures decoding. The zero value uses the defaults below.
+type UnmarshalOptions struct {
 	// RejectUnknownKeys makes struct decoding fail on map keys not present
 	// in the target struct. The default (false) skips them after validation
 	// (RFC §9.1 ignore mode).
 	RejectUnknownKeys bool
-	// MaxDepth bounds nesting of containers and type descriptors. Default 32.
+	// MaxDepth bounds value nesting and type descriptor nesting (RFC §10.2.1).
+	// Maps (including structs), typed arrays, unions, and options (Some or
+	// None) each add one level; a value head may hold at most MaxDepth option
+	// and array descriptor bytes. Default 32.
 	MaxDepth int
 	// MaxElements bounds the element count of a single array or map. Default 131,072.
 	MaxElements int
@@ -70,7 +101,9 @@ type Options struct {
 	MaxByteLength int
 }
 
-func (o Options) validate() error {
+const defaultMaxDepth = 32
+
+func (o UnmarshalOptions) validate() error {
 	if o.MaxDepth < 0 {
 		return errors.New("sef: MaxDepth must not be negative")
 	}
@@ -86,9 +119,9 @@ func (o Options) validate() error {
 	return nil
 }
 
-func (o Options) resolved() Options {
+func (o UnmarshalOptions) resolved() UnmarshalOptions {
 	if o.MaxDepth == 0 {
-		o.MaxDepth = 32
+		o.MaxDepth = defaultMaxDepth
 	}
 	if o.MaxElements == 0 {
 		o.MaxElements = 131072
@@ -130,27 +163,47 @@ func (e *DecodeError) Error() string {
 	return fmt.Sprintf("sef: invalid input at offset %d: %s", e.Offset, e.Message)
 }
 
-// Marshal encodes v as a SEF message.
+// Marshal encodes v as a SEF message using default MarshalOptions.
 func Marshal(v any) ([]byte, error) {
+	return MarshalOptions{}.Marshal(v)
+}
+
+// Marshal encodes v as a SEF message, rejecting values that nest deeper than
+// MaxDepth.
+func (o MarshalOptions) Marshal(v any) ([]byte, error) {
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
 	if v == nil {
 		return nil, encodeErrorf("sef: cannot encode nil: absence must be a typed nil pointer (option)")
 	}
 	e := getEncodeState()
 	defer putEncodeState(e)
+	e.maxDepth = o.resolvedMaxDepth()
 	if err := encodeValue(e, reflect.ValueOf(v)); err != nil {
 		return nil, err
 	}
 	return slices.Clone(e.buf), nil
 }
 
+// MarshalAppend appends the SEF encoding of v to dst using default
+// MarshalOptions.
+func MarshalAppend(dst []byte, v any) ([]byte, error) {
+	return MarshalOptions{}.MarshalAppend(dst, v)
+}
+
 // MarshalAppend appends the SEF encoding of v to dst and returns the extended
 // slice. On error it returns dst with its original length and content; as with
 // append, bytes beyond len(dst) but within its capacity may have been modified.
-func MarshalAppend(dst []byte, v any) ([]byte, error) {
+func (o MarshalOptions) MarshalAppend(dst []byte, v any) ([]byte, error) {
+	if err := o.validate(); err != nil {
+		return dst, err
+	}
 	if v == nil {
 		return dst, encodeErrorf("sef: cannot encode nil: absence must be a typed nil pointer (option)")
 	}
 	e := getEncodeState()
+	e.maxDepth = o.resolvedMaxDepth()
 	scratch := e.buf
 	e.buf = dst
 	err := encodeValue(e, reflect.ValueOf(v))
@@ -164,14 +217,14 @@ func MarshalAppend(dst []byte, v any) ([]byte, error) {
 }
 
 // Unmarshal decodes a SEF message into v, which must be a non-nil pointer,
-// using default Options. The target is written only if the whole message is
-// valid; a rejected message leaves *v untouched.
+// using default UnmarshalOptions. The target is written only if the whole
+// message is valid; a rejected message leaves *v untouched.
 func Unmarshal(data []byte, v any) error {
-	return Options{}.Unmarshal(data, v)
+	return UnmarshalOptions{}.Unmarshal(data, v)
 }
 
 // Unmarshal decodes a SEF message into v with these options.
-func (o Options) Unmarshal(data []byte, v any) error {
+func (o UnmarshalOptions) Unmarshal(data []byte, v any) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
@@ -195,25 +248,16 @@ func (o Options) Unmarshal(data []byte, v any) error {
 }
 
 // Validate checks that data is a well-formed SEF message under default
-// Options, performing full structural validation without materializing values.
+// UnmarshalOptions, performing full structural validation without
+// materializing values.
 func Validate(data []byte) error {
-	return Options{}.Validate(data)
+	return UnmarshalOptions{}.Validate(data)
 }
 
 // Validate checks data for structural validity with these options.
-func (o Options) Validate(data []byte) error {
+func (o UnmarshalOptions) Validate(data []byte) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
-	d := &decodeState{data: data, options: o.resolved()}
-	if len(data) == 0 {
-		return d.errorf("empty input")
-	}
-	if err := d.skipValue(); err != nil {
-		return err
-	}
-	if d.offset != len(data) {
-		return d.errorf("%d trailing bytes after value", len(data)-d.offset)
-	}
-	return nil
+	return (&decodeState{data: data, options: o.resolved()}).validateMessage()
 }

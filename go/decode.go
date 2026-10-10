@@ -13,7 +13,7 @@ type decodeState struct {
 	offset        int
 	depth         int
 	totalElements int
-	options       Options
+	options       UnmarshalOptions
 }
 
 func (d *decodeState) errorf(format string, args ...any) error {
@@ -34,6 +34,20 @@ func (d *decodeState) readByte() (byte, error) {
 	b := d.data[d.offset]
 	d.offset++
 	return b, nil
+}
+
+// validateMessage fully validates data as exactly one value (RFC §3.1).
+func (d *decodeState) validateMessage() error {
+	if len(d.data) == 0 {
+		return d.errorf("empty input")
+	}
+	if err := d.skipValue(); err != nil {
+		return err
+	}
+	if d.offset != len(d.data) {
+		return d.errorf("%d trailing bytes after value", len(d.data)-d.offset)
+	}
+	return nil
 }
 
 func (d *decodeState) enter() error {

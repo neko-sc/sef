@@ -72,6 +72,14 @@ type documentGroup struct {
 
 func (*documentGroup) documentNode() {}
 
+type linkNode interface{ linkNode() }
+
+type linkCell struct {
+	Next linkNode `sef:"next"`
+}
+
+func (*linkCell) linkNode() {}
+
 func init() { //nolint:gochecknoinits // Fuzz targets require one process-wide, write-once registry setup.
 	RegisterUnion[unionTestValue](
 		Variant[unionText]("text"),
@@ -86,6 +94,7 @@ func init() { //nolint:gochecknoinits // Fuzz targets require one process-wide, 
 		Variant[*documentText]("text"),
 		Variant[*documentGroup]("group"),
 	)
+	RegisterUnion[linkNode](Variant[*linkCell]("cell"))
 }
 
 func TestUnion_DocumentWireIdentity(t *testing.T) {
@@ -161,23 +170,23 @@ func TestUnion_StructuralInvalid(t *testing.T) {
 
 func TestUnion_Limits(t *testing.T) {
 	data := []byte{typeUnion, 2, 'a', 'b', typeUint8, 1}
-	for _, call := range []func(Options) error{
-		func(options Options) error { return options.Validate(data) },
-		func(options Options) error { var value any; return options.Unmarshal(data, &value) },
-		func(options Options) error { var value Union; return options.Unmarshal(data, &value) },
+	for _, call := range []func(UnmarshalOptions) error{
+		func(options UnmarshalOptions) error { return options.Validate(data) },
+		func(options UnmarshalOptions) error { var value any; return options.Unmarshal(data, &value) },
+		func(options UnmarshalOptions) error { var value Union; return options.Unmarshal(data, &value) },
 	} {
-		require.Error(t, call(Options{MaxByteLength: 1}))
-		require.Error(t, call(Options{MaxTotalElements: 1}))
-		require.NoError(t, call(Options{MaxTotalElements: 2}))
+		require.Error(t, call(UnmarshalOptions{MaxByteLength: 1}))
+		require.Error(t, call(UnmarshalOptions{MaxTotalElements: 1}))
+		require.NoError(t, call(UnmarshalOptions{MaxTotalElements: 2}))
 	}
 
 	nested := []byte{typeUnion, 1, 'a', typeUnion, 1, 'b', typeUint8, 1}
-	for _, call := range []func(Options) error{
-		func(options Options) error { return options.Validate(nested) },
-		func(options Options) error { var value any; return options.Unmarshal(nested, &value) },
+	for _, call := range []func(UnmarshalOptions) error{
+		func(options UnmarshalOptions) error { return options.Validate(nested) },
+		func(options UnmarshalOptions) error { var value any; return options.Unmarshal(nested, &value) },
 	} {
-		require.Error(t, call(Options{MaxDepth: 1}))
-		require.NoError(t, call(Options{MaxDepth: 2}))
+		require.Error(t, call(UnmarshalOptions{MaxDepth: 1}))
+		require.NoError(t, call(UnmarshalOptions{MaxDepth: 2}))
 	}
 }
 
@@ -324,7 +333,7 @@ func TestRegisterUnion_Panics(t *testing.T) {
 		assert.Panics(t, func() { RegisterUnion[unionNode](Variant[*unionTextNode]("text")) })
 	})
 	t.Run("after first use", func(t *testing.T) {
-		_, err := descriptorFor(reflect.TypeFor[unionLate](), 0)
+		_, err := descriptorFor(reflect.TypeFor[unionLate]())
 		require.Error(t, err)
 		assert.PanicsWithValue(t, "sef: RegisterUnion for sef.unionLate after first use", func() {
 			RegisterUnion[unionLate](Variant[unionLateValue]("late"))

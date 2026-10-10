@@ -67,11 +67,13 @@ Use `lazy(() => schema)` to defer recursive references, for example document tre
 
 Use `field(schema, wireKey)` to separate a property name from its string wire key, or `field(schema, key(uint16, 1))` for a fixed-width integer wire key. All eight signed and unsigned integer schemas are supported, and struct fields are sorted by complete encoded key bytes.
 
-- `encode(schema, value)` produces one complete canonical SEF value.
+- `encode(schema, value, options?)` produces one complete canonical SEF value.
 - `decode(schema, input, options?)` requires the wire descriptor to match the schema and consumes the entire input.
 - `validate(input, options?)` performs schema-free structural validation.
 - `RawValue` validates and preserves one complete encoded value byte-for-byte.
 - `f32(value)` explicitly opts into lossy binary32 narrowing.
+
+Encode options accept `maxDepth` (default 32, same validation as decode). The encoder applies the decoder's depth rule, so a value that `encode(schema, value, { maxDepth })` accepts never exceeds the same `maxDepth` when decoded; the other decode limits (`maxElements`, `maxTotalElements`, `maxByteLength`) are enforced independently. Under that rule, maps, structs, arrays, unions, and options (including `null`) each add one nesting level; a value head may hold at most `maxDepth` option/array descriptor bytes, limited separately from value nesting; and a `RawValue` counts from the depth where it is embedded. Options never change the encoded bytes.
 
 Decode options control unknown struct keys and resource limits. Unknown struct keys are skipped after full validation by default; set `rejectUnknownKeys: true` to reject them.
 

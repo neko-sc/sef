@@ -5,6 +5,10 @@ internal sealed interface CodecPlan {
     val allowedAsMapKey: Boolean
 }
 
+/** Option and array bytes in this plan's value head (RFC 10.2.1); 0 for headless plans. */
+internal val CodecPlan.descriptorDepth: Int
+    get() = (descriptorBytes?.size ?: 1) - 1
+
 internal data class ScalarPlan(
     val typeCode: Int,
 ) : CodecPlan {
@@ -61,6 +65,16 @@ internal data object RawPlan : CodecPlan {
     override val allowedAsMapKey: Boolean = false
 }
 
+/**
+ * Stands in for the rest of a value head past the depth limit. Its one byte
+ * puts the head over the limit, so the head is rejected before it is written
+ * or read, and this plan is never used.
+ */
+internal data object TruncatedHeadPlan : CodecPlan {
+    override val descriptorBytes: ByteArray = byteArrayOf(TypeCode.ANY.toByte())
+    override val allowedAsMapKey: Boolean = false
+}
+
 internal data class OptionPlan(
     val inner: CodecPlan,
 ) : CodecPlan {
@@ -87,12 +101,15 @@ internal class UnionPlan : CodecPlan {
     lateinit var descriptorsBySerialName: Map<String, kotlinx.serialization.descriptors.SerialDescriptor>
 }
 
-internal data class MapPlan(
+/** A map whose value plan, which starts its own value head, is built on first use. */
+internal class MapPlan(
     val key: CodecPlan,
-    val value: CodecPlan,
+    value: Lazy<CodecPlan>,
 ) : CodecPlan {
     override val descriptorBytes: ByteArray = byteArrayOf(TypeCode.MAP.toByte())
     override val allowedAsMapKey: Boolean = false
+
+    val value: CodecPlan by value
 }
 
 internal class ClassPlan : CodecPlan {

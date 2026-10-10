@@ -412,7 +412,7 @@ func TestEmbeddedStruct_DecodeUnknownAndMissingFields(t *testing.T) {
 	var output target
 	require.NoError(t, Unmarshal(data, &output))
 	assert.Equal(t, uint8(1), output.Known)
-	err = Options{RejectUnknownKeys: true}.Unmarshal(data, &output)
+	err = UnmarshalOptions{RejectUnknownKeys: true}.Unmarshal(data, &output)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown map key")
 

@@ -34,19 +34,29 @@ internal class ValueDecoder(
     private var plan: CodecPlan = plan
     private var fullValue: Boolean = fullValue
 
+    // Levels the next composite enters: its own, plus one for an enclosing
+    // option. An option adds one level, Some or None (RFC 10.2.1), but its
+    // payload has no completion callback, so a composite payload enters the
+    // option's level together with its own and leaves both in endStructure.
+    private var levels: Int = 1
+
     internal fun reset(plan: CodecPlan, fullValue: Boolean) {
         this.plan = plan
         this.fullValue = fullValue
+        levels = 1
     }
 
     override fun decodeNotNullMark(): Boolean {
         val option = plan as? OptionPlan ?: reject("nullable value requires an option plan")
         matchHeader(option)
+        input.enter()
+        input.leave()
         return when (val presence = input.readByte()) {
             0 -> false
             1 -> {
                 plan = option.inner
                 fullValue = false
+                levels = 2
                 true
             }
             else -> reject("invalid option presence byte 0x${presence.toString(16).uppercase()}")
@@ -155,30 +165,30 @@ internal class ValueDecoder(
                 val size = readLength(input, state.configuration.maxElements, "element count")
                 input.chargeElements(size)
                 if (size > input.remaining / 2) reject("truncated class payload")
-                input.enter()
-                ClassDecoder(input, current, size, state)
+                input.enter(levels)
+                ClassDecoder(input, current, size, levels, state)
             }
             is UnionPlan -> {
                 matchHeader(current)
                 input.chargeElements(1)
-                input.enter()
-                UnionDecoder(input, current, state)
+                input.enter(levels)
+                UnionDecoder(input, current, levels, state)
             }
             is ArrayPlan -> {
                 matchHeader(current)
                 val size = readLength(input, state.configuration.maxElements, "element count")
                 input.chargeElements(size)
                 if (size > input.remaining) reject("truncated array payload")
-                input.enter()
-                ArrayDecoder(input, current, size, state)
+                input.enter(levels)
+                ArrayDecoder(input, current, size, levels, state)
             }
             is MapPlan -> {
                 matchHeader(current)
                 val size = readLength(input, state.configuration.maxElements, "element count")
                 input.chargeElements(size)
                 if (size > input.remaining / 2) reject("truncated map payload")
-                input.enter()
-                MapDecoder(input, current, size, state)
+                input.enter(levels)
+                MapDecoder(input, current, size, levels, state)
             }
             BytesPlan -> {
                 matchHeader(current)
@@ -246,6 +256,7 @@ internal class ValueDecoder(
 
     private fun matchHeader(expected: CodecPlan) {
         if (!fullValue) return
+        input.checkDescriptorDepth(expected.descriptorDepth)
         val descriptor = requireNotNull(expected.descriptorBytes)
         if (!input.matchesRange(descriptor)) {
             reject("type descriptor mismatch")
@@ -320,6 +331,7 @@ private abstract class DelegatingCompositeDecoder(
 private class UnionDecoder(
     private val input: BinaryInput,
     private val plan: UnionPlan,
+    private val levels: Int,
     private val state: DecodingState,
 ) : AbstractDecoder(), CompositeDecoder, SefDecoder {
     override val serializersModule: SerializersModule
@@ -379,7 +391,7 @@ private class UnionDecoder(
     override fun endStructure(descriptor: SerialDescriptor) {
         if (variantName == null) reject("union variant name was not decoded")
         if (!valueConsumed) reject("union variant value was not decoded")
-        input.leave()
+        input.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefDecodingException(input.offset, message)
@@ -389,6 +401,7 @@ private class ArrayDecoder(
     input: BinaryInput,
     private val plan: ArrayPlan,
     private val size: Int,
+    private val levels: Int,
     state: DecodingState,
 ) : DelegatingCompositeDecoder(input, state) {
     private var index = 0
@@ -419,7 +432,7 @@ private class ArrayDecoder(
     override fun nextPrimitiveDecoder(): ValueDecoder = decoderFor(index)
     override fun endStructure(descriptor: SerialDescriptor) {
         if (index != size) reject("array expected $size elements but decoded $index")
-        input.leave()
+        input.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefDecodingException(input.offset, message)
@@ -459,6 +472,7 @@ private class MapDecoder(
     input: BinaryInput,
     private val plan: MapPlan,
     private val size: Int,
+    private val levels: Int,
     state: DecodingState,
 ) : DelegatingCompositeDecoder(input, state) {
     private var index = 0
@@ -503,7 +517,7 @@ private class MapDecoder(
     override fun nextPrimitiveDecoder(): ValueDecoder = decoderFor(index)
     override fun endStructure(descriptor: SerialDescriptor) {
         if (index != size * 2) reject("map expected $size entries but decoded ${index / 2}")
-        input.leave()
+        input.leave(levels)
     }
 
     private fun validateKey() {
@@ -543,6 +557,7 @@ private class ClassDecoder(
     input: BinaryInput,
     private val plan: ClassPlan,
     private val size: Int,
+    private val levels: Int,
     state: DecodingState,
 ) : DelegatingCompositeDecoder(input, state) {
     private var entries = 0
@@ -615,7 +630,7 @@ private class ClassDecoder(
     override fun nextPrimitiveDecoder(): ValueDecoder = decoderFor(pendingIndex)
     override fun endStructure(descriptor: SerialDescriptor) {
         if (entries != size || pendingIndex != -1) reject("class decode ended before all fields")
-        input.leave()
+        input.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefDecodingException(input.offset, message)

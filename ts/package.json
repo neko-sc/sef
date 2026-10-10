@@ -1,6 +1,6 @@
 {
 	"name": "@neko-sc/sef",
-	"version": "0.1.1",
+	"version": "0.2.0",
 	"description": "SEF Encoding Format for TypeScript",
 	"license": "MIT",
 	"homepage": "https://github.com/neko-sc/sef/tree/main/ts",

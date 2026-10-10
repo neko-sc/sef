@@ -2,6 +2,7 @@ package sef
 
 import (
 	"reflect"
+	"sync"
 	"time"
 	"uuid"
 
@@ -107,24 +108,46 @@ func validMapKeyType(t reflect.Type) error {
 }
 
 // descriptorFor builds the type descriptor for a Go type (RFC §5). The
-// descriptor is static per type; recursion is depth-limited because Go allows
-// types like `type S []S` whose descriptor would be infinite.
-func descriptorFor(t reflect.Type, depth int) ([]byte, error) {
-	return descriptorForWith(t, depth, true)
+// descriptor is static per type. Go allows types like `type S []S` whose
+// descriptor would be infinite; path holds the pointer, slice, and array types
+// being expanded, so a repeat is rejected. Finite descriptors are checked
+// against the configured depth limit where value heads are read or written.
+func descriptorFor(t reflect.Type) ([]byte, error) {
+	return descriptorForWith(t, true, map[reflect.Type]struct{}{})
 }
 
-func descriptorForOrdinary(t reflect.Type, depth int) ([]byte, error) {
-	return descriptorForWith(t, depth, false)
+func descriptorForOrdinary(t reflect.Type) ([]byte, error) {
+	return descriptorForWith(t, false, map[reflect.Type]struct{}{})
 }
 
-func descriptorForWith(t reflect.Type, depth int, custom bool) ([]byte, error) {
+// descriptors holds every descriptor that passed the custom check, so the
+// plans for a nested type and for each of its element types share one
+// expansion instead of each repeating it. Failures are not held: an infinite
+// descriptor is reported at the first type its expansion repeats, which
+// depends on where the expansion started. Like reflect's own type cache, which
+// already retains every type built from a wire descriptor, it is unbounded.
+var descriptors sync.Map // reflect.Type -> []byte
+
+func descriptorForWith(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
+	if descriptor, ok := descriptors.Load(t); ok {
+		return descriptor.([]byte), nil //nolint:errcheck // Only []byte values are stored.
+	}
+	descriptor, err := expandDescriptor(t, custom, path)
+	if err == nil && custom {
+		descriptors.Store(t, descriptor)
+	}
+	return descriptor, err
+}
+
+func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
 	if custom && (t.Implements(marshalerType) || t.Implements(unmarshalerType) ||
 		(t.Kind() != reflect.Pointer && (reflect.PointerTo(t).Implements(marshalerType) || reflect.PointerTo(t).Implements(unmarshalerType)))) {
 		return nil, encodeErrorf("sef: custom SEF type %s has no static type; use it where a self-describing value is expected (struct field, map value, any)", t)
 	}
-	if depth > 32 {
-		return nil, encodeErrorf("sef: type %s nests deeper than 32 levels", t)
+	if _, repeated := path[t]; repeated {
+		return nil, encodeErrorf("sef: type %s has an infinitely nested descriptor", t)
 	}
+	path[t] = struct{}{}
 	switch t {
 	case rawType:
 		return nil, encodeErrorf("sef: %s has no static SEF type; use it where a self-describing value is expected (struct field, map value, any)", t)
@@ -165,7 +188,7 @@ func descriptorForWith(t reflect.Type, depth int, custom bool) ([]byte, error) {
 	case reflect.String:
 		return []byte{typeString}, nil
 	case reflect.Pointer:
-		inner, err := descriptorFor(t.Elem(), depth+1)
+		inner, err := descriptorForWith(t.Elem(), true, path)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +201,7 @@ func descriptorForWith(t reflect.Type, depth int, custom bool) ([]byte, error) {
 			!reflect.PointerTo(t.Elem()).Implements(marshalerType) && !reflect.PointerTo(t.Elem()).Implements(unmarshalerType) {
 			return []byte{typeBytes}, nil
 		}
-		elem, err := descriptorFor(t.Elem(), depth+1)
+		elem, err := descriptorForWith(t.Elem(), true, path)
 		if err != nil {
 			return nil, err
 		}

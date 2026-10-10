@@ -111,58 +111,54 @@ export function resolveLazySchema(schema: Schema<unknown>): Schema<unknown> {
 	}
 }
 
+/**
+ * Option and array descriptors form a flat byte chain, so the chain is walked
+ * in a loop: a deep finite schema must reach the depth limit check instead of
+ * overflowing the stack.
+ */
 export function descriptorForSchema(schema: Schema<unknown>): Uint8Array | undefined {
-	return descriptorFor(schema, new Set());
-}
-
-function descriptorFor(
-	schema: Schema<unknown>,
-	active: Set<Schema<unknown>>
-): Uint8Array | undefined {
-	if (active.has(schema)) {
-		throw new EncodeError('lazy schema descriptor cycle');
-	}
-	const meta = metaFor(schema);
-	if (meta.kind === 'lazy') {
-		active.add(schema);
-		try {
-			return descriptorFor(resolveLazySchema(schema), active);
-		} finally {
-			active.delete(schema);
+	const chain: number[] = [];
+	const visited = new Set<Schema<unknown>>();
+	let current = schema;
+	while (true) {
+		if (visited.has(current)) {
+			throw new EncodeError('lazy schema descriptor cycle');
 		}
-	}
-	if (meta.kind === 'raw') {
-		return undefined;
-	}
-	if (meta.kind === 'option' || meta.kind === 'array') {
-		active.add(schema);
-		try {
-			const child = resolveLazySchema(meta.child);
-			const childMeta = metaFor(child);
-			if (meta.kind === 'option' && ['option', 'any', 'raw'].includes(childMeta.kind)) {
-				throw new EncodeError(`option(${childMeta.kind}) is not supported`);
+		visited.add(current);
+		const meta = metaFor(current);
+		switch (meta.kind) {
+			case 'lazy':
+				current = resolveLazySchema(current);
+				continue;
+			case 'raw':
+				return undefined;
+			case 'option':
+			case 'array': {
+				const childKind = metaFor(resolveLazySchema(meta.child)).kind;
+				if (meta.kind === 'option' && ['option', 'any', 'raw'].includes(childKind)) {
+					throw new EncodeError(`option(${childKind}) is not supported`);
+				}
+				if (meta.kind === 'array' && (childKind === 'uint8' || childKind === 'raw')) {
+					throw new EncodeError(
+						childKind === 'uint8'
+							? 'array(uint8) is invalid; use bytes'
+							: 'raw has no static array element descriptor; use any'
+					);
+				}
+				chain.push(meta.kind === 'option' ? TYPE_OPTION : TYPE_ARRAY);
+				current = meta.child;
+				continue;
 			}
-			if (meta.kind === 'array' && (childMeta.kind === 'uint8' || childMeta.kind === 'raw')) {
-				throw new EncodeError(
-					childMeta.kind === 'uint8'
-						? 'array(uint8) is invalid; use bytes'
-						: 'raw has no static array element descriptor; use any'
-				);
-			}
-			const descriptor = descriptorFor(meta.child, active);
-			if (descriptor === undefined) {
-				throw new EncodeError(`schema ${childMeta.kind} has no static descriptor`);
-			}
-			return Uint8Array.of(meta.kind === 'option' ? TYPE_OPTION : TYPE_ARRAY, ...descriptor);
-		} finally {
-			active.delete(schema);
+			case 'map':
+			case 'struct':
+				chain.push(TYPE_MAP);
+				break;
+			case 'union':
+				chain.push(TYPE_UNION);
+				break;
+			default:
+				chain.push(...meta.descriptor);
 		}
+		return Uint8Array.from(chain);
 	}
-	if (meta.kind === 'map' || meta.kind === 'struct') {
-		return Uint8Array.of(TYPE_MAP);
-	}
-	if (meta.kind === 'union') {
-		return Uint8Array.of(TYPE_UNION);
-	}
-	return meta.descriptor;
 }

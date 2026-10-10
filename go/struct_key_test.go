@@ -101,7 +101,7 @@ func TestStructIntegerKeys_Evolution(t *testing.T) {
 	var out narrow
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, uint8(1), out.Known)
-	err = Options{RejectUnknownKeys: true}.Unmarshal(data, &out)
+	err = UnmarshalOptions{RejectUnknownKeys: true}.Unmarshal(data, &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown map key uint16(2)")
 }

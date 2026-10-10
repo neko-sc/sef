@@ -23,37 +23,44 @@ export type Desc =
 	| { readonly typeByte: typeof TYPE_UNION }
 	| { readonly typeByte: KnownTagByte };
 
+/**
+ * Parses one descriptor. Option and array bytes form a flat chain, so the
+ * chain is read in a loop and limited on its own, never added to value depth;
+ * a long chain under a raised limit must not overflow the stack.
+ */
 export function parseDescriptor(reader: Reader): Desc {
-	const typeByte = reader.u8();
-	if (isScalarDescriptorByte(typeByte)) {
-		return { typeByte };
-	}
-	if (typeByte === TYPE_ANY || typeByte === TYPE_MAP || typeByte === TYPE_UNION) {
-		return { typeByte };
-	}
-	if (typeByte === TYPE_OPTION) {
-		if (reader.peekU8() === TYPE_ANY) {
+	const start = reader.offset;
+	let depth = 0;
+	let typeByte = reader.u8();
+	while (typeByte === TYPE_OPTION || typeByte === TYPE_ARRAY) {
+		if (typeByte === TYPE_OPTION && reader.peekU8() === TYPE_ANY) {
 			throw new DecodeError(reader.offset, 'descriptor sequence 03 02: option(any) is invalid');
 		}
-		reader.enterDepth();
-		try {
-			return { typeByte, inner: parseDescriptor(reader) };
-		} finally {
-			reader.leaveDepth();
-		}
-	}
-	if (typeByte === TYPE_ARRAY) {
-		if (reader.peekU8() === TYPE_UINT8) {
+		if (typeByte === TYPE_ARRAY && reader.peekU8() === TYPE_UINT8) {
 			throw new DecodeError(reader.offset, 'descriptor sequence 40 10: array(uint8) is invalid');
 		}
-		reader.enterDepth();
-		try {
-			return { typeByte, inner: parseDescriptor(reader) };
-		} finally {
-			reader.leaveDepth();
-		}
+		depth++;
+		reader.checkDescriptorDepth(depth);
+		typeByte = reader.u8();
 	}
-	if (isKnownTagByte(typeByte)) {
+	let descriptor = parseTerminal(reader, typeByte);
+	for (let index = start + depth - 1; index >= start; index--) {
+		descriptor = {
+			typeByte: reader.input[index] as typeof TYPE_OPTION | typeof TYPE_ARRAY,
+			inner: descriptor
+		};
+	}
+	return descriptor;
+}
+
+function parseTerminal(reader: Reader, typeByte: number): Desc {
+	if (
+		isScalarDescriptorByte(typeByte) ||
+		typeByte === TYPE_ANY ||
+		typeByte === TYPE_MAP ||
+		typeByte === TYPE_UNION ||
+		isKnownTagByte(typeByte)
+	) {
 		return { typeByte };
 	}
 	if (isTagByte(typeByte)) {

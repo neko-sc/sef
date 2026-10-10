@@ -12,6 +12,8 @@ export class Reader {
 
 	readonly #view: DataView;
 	#depth = 0;
+	#peakDepth = 0;
+	#peakDescriptorDepth = 0;
 	#totalElements = 0;
 
 	constructor(input: Uint8Array, options?: DecodeOptions) {
@@ -34,6 +36,27 @@ export class Reader {
 			this.#depth--;
 			throw new DecodeError(this.offset, `nesting exceeds depth limit ${this.limits.maxDepth}`);
 		}
+		if (this.#depth > this.#peakDepth) {
+			this.#peakDepth = this.#depth;
+		}
+	}
+
+	/** Checks the option and array bytes seen so far in one value head (RFC 10.2.1). */
+	checkDescriptorDepth(depth: number): void {
+		if (depth > this.limits.maxDepth) {
+			throw new DecodeError(
+				this.offset,
+				`descriptor nesting exceeds depth limit ${this.limits.maxDepth}`
+			);
+		}
+		if (depth > this.#peakDescriptorDepth) {
+			this.#peakDescriptorDepth = depth;
+		}
+	}
+
+	/** Deepest value nesting and value-head nesting reached so far. */
+	get peak(): { readonly depth: number; readonly descriptorDepth: number } {
+		return { depth: this.#peakDepth, descriptorDepth: this.#peakDescriptorDepth };
 	}
 
 	leaveDepth(): void {

@@ -15,7 +15,7 @@ plugins {
 }
 
 dependencies {
-    implementation("sc.neko:sef:0.1.0")
+    implementation("sc.neko:sef:0.2.0")
 }
 ```
 
@@ -100,12 +100,12 @@ val sef = Sef(
 ```
 
 - `rejectUnknownKeys`: reject unknown class-map fields instead of validating and skipping them.
-- `maxDepth`: maximum descriptor and value nesting.
+- `maxDepth`: maximum value nesting and value-head descriptor nesting. Maps, classes, lists, sealed unions, and nullable values (null or not) each add one level; a value head may hold at most `maxDepth` option/array descriptor bytes, limited separately from value nesting; an embedded `SefRaw` counts from the depth where it is embedded.
 - `maxElements`: maximum entries in an individual array or map.
 - `maxTotalElements`: cumulative element budget across containers; defaults to twice `maxElements`.
 - `maxByteLength`: maximum bytes in an individual string or byte string.
 
-These limits apply to both encoding and decoding. `SefEncodingException` and `SefDecodingException` are open for subclassing.
+These limits apply to both encoding and decoding with the same rule, so a value the encoder accepts under a configuration decodes under the same configuration. `SefEncodingException` and `SefDecodingException` are open for subclassing.
 
 ## Schema evolution
 

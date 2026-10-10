@@ -90,15 +90,15 @@ export function skipPayload(reader: Reader, descriptor: Desc): void {
 			skipValue(reader);
 			return;
 		case TYPE_OPTION: {
+			reader.enterDepth();
 			const presence = reader.u8();
-			if (presence === 0) {
-				return;
-			}
 			if (presence === 1) {
 				skipPayload(reader, descriptor.inner);
-				return;
+			} else if (presence !== 0) {
+				throw new DecodeError(reader.offset, `invalid option presence byte 0x${hex(presence)}`);
 			}
-			throw new DecodeError(reader.offset, `invalid option presence byte 0x${hex(presence)}`);
+			reader.leaveDepth();
+			return;
 		}
 		case TYPE_UINT8:
 		case TYPE_INT8:
@@ -199,10 +199,19 @@ function getValueReader(schema: Schema<unknown>): ValueReader {
 			};
 		} else {
 			const payloadReader = getPayloadReader(schema);
-			valueReader = (reader) => {
+			const descriptorDepth = descriptor.length - 1;
+			const readDescribed: ValueReader = (reader) => {
 				consumeExpectedDescriptor(reader, descriptor, meta.kind);
 				return payloadReader(reader);
 			};
+			// Limits are at least 1, so heads one level deep never need the check.
+			valueReader =
+				descriptorDepth <= 1
+					? readDescribed
+					: (reader) => {
+							reader.checkDescriptorDepth(descriptorDepth);
+							return readDescribed(reader);
+						};
 		}
 	}
 	valueReaderCache.set(schema, valueReader);
@@ -288,14 +297,14 @@ function getPayloadReader(schema: Schema<unknown>): PayloadReader {
 		case 'option': {
 			const inner = getPayloadReader(meta.child);
 			payloadReader = (reader) => {
+				reader.enterDepth();
 				const presence = reader.u8();
-				if (presence === 0) {
-					return null;
-				}
-				if (presence !== 1) {
+				if (presence !== 0 && presence !== 1) {
 					throw new DecodeError(reader.offset, `invalid option presence byte 0x${hex(presence)}`);
 				}
-				return inner(reader);
+				const value = presence === 0 ? null : inner(reader);
+				reader.leaveDepth();
+				return value;
 			};
 			break;
 		}

@@ -18,10 +18,11 @@ The corresponding VCS tag is `go/vX.Y.Z`.
 data, err := sef.Marshal(value)
 err = sef.Unmarshal(data, &value)
 err = sef.Validate(data) // structural validation only
-err = sef.Options{RejectUnknownKeys: true}.Unmarshal(data, &value)
+err = sef.UnmarshalOptions{RejectUnknownKeys: true}.Unmarshal(data, &value)
+data, err = sef.MarshalOptions{MaxDepth: 64}.Marshal(value)
 ```
 
-Encoding has no options: SEF is deterministic, so the value fully determines the bytes. `Options` configures decoding only. The defaults are `MaxDepth: 32`, `MaxElements: 131072` per array or map, `MaxTotalElements: 262144` cumulatively, and `MaxByteLength: 67108864` (64 MiB) per string or bytes value. A zero limit selects its default; `MaxTotalElements` then defaults to twice `MaxElements`. Negative limits and invalid decode targets return plain errors, not `EncodeError`. `Marshal`, `MarshalAppend`, `Unmarshal`, `Validate`, and `Options` methods are safe for concurrent use.
+`MarshalOptions` and `UnmarshalOptions` configure limits; they never change the bytes, which the value alone determines. `UnmarshalOptions.MaxDepth` bounds nesting: maps (including structs), typed arrays, unions, and options (Some or None) each add one level, and a value head may hold at most `MaxDepth` option/array descriptor bytes. `MarshalOptions.MaxDepth` uses the same accounting, so output produced under `MarshalOptions{MaxDepth: N}` is accepted by a decoder with `MaxDepth: N` as far as depth is concerned; the other decoder limits are not enforced when encoding. `Raw` and `Marshaler` output must be exactly one valid canonical value; its depth counts from the position where it is embedded, and the element and byte-length limits do not apply to it. Package-level `Marshal`, `MarshalAppend`, `Unmarshal`, and `Validate` use the defaults: `MaxDepth: 32`, `MaxElements: 131072` per array or map, `MaxTotalElements: 262144` cumulatively, and `MaxByteLength: 67108864` (64 MiB) per string or bytes value. A zero limit selects its default; `MaxTotalElements` then defaults to twice `MaxElements`. Negative limits and invalid decode targets return plain errors, not `EncodeError`. `Marshal`, `MarshalAppend`, `Unmarshal`, `Validate`, and the methods of both option types are safe for concurrent use.
 
 ## Type mapping
 
@@ -53,7 +54,7 @@ sef.RegisterUnion[Node](
 
 Registration is write-once and panics on invalid registration, following the `gob.Register` convention. Pointer variants encode the pointee value; a nil pointer variant is an encode error. Decoding an unknown wire variant into the registered interface returns `DecodeError`. Union encoding requires a statically interface-typed position — a struct field, slice element, or map value declared as the interface. Passing an interface value directly to `Marshal` encodes the dynamic concrete type instead, because `Marshal(v any)` cannot observe the static type; wrap the value (e.g. in a struct field) or use `sef.Union` explicitly for top-level union messages.
 
-`Marshaler` and `Unmarshaler` customize complete values through `MarshalSEF() ([]byte, error)` and `UnmarshalSEF([]byte) error`. Like `Raw`, they are valid only in full-value positions, not under typed array or option descriptors or as map keys. The encoder validates hook output as exactly one canonical value. Data passed to `UnmarshalSEF` aliases the input and must be copied if retained.
+`Marshaler` and `Unmarshaler` customize complete values through `MarshalSEF() ([]byte, error)` and `UnmarshalSEF([]byte) error`. Like `Raw`, they are valid only in full-value positions, not under typed array or option descriptors or as map keys. The encoder validates hook output as exactly one canonical value, counting its depth at the embedding position. Data passed to `UnmarshalSEF` aliases the input and must be copied if retained.
 
 ## Conformance and benchmarks
 

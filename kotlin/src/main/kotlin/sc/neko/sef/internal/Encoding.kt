@@ -18,12 +18,40 @@ import kotlinx.serialization.encoding.CompositeEncoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.modules.SerializersModule
 
+// Up to this depth the default limit alone stops a cycle cheaply; beyond it,
+// element and union variant values on the current path are tracked by
+// identity together with their plan, so a cycle fails before exhausting the
+// stack at any configured limit (RFC 8 rule 9).
+private const val UNTRACKED_DEPTH = 32
+
 internal class EncodingState(
     val configuration: SefConfiguration,
     val serializersModule: SerializersModule,
 ) {
-    private var depth = 0
+    var depth = 0
+        private set
     private var totalElements = 0L
+
+    // Created on the first visit beyond UNTRACKED_DEPTH, which most encodes never reach.
+    private var visiting: HashSet<Visit>? = null
+
+    /**
+     * Records [value] encoded by [plan] on the current path; a true result must
+     * be paired with [endVisit]. Only the same value under the same plan again
+     * is a cycle: a value may encode a projection of itself, and a union passes
+     * on the value its sealed serializer was given to the variant plan.
+     */
+    fun beginVisit(value: Any?, plan: CodecPlan): Boolean {
+        if (depth <= UNTRACKED_DEPTH || value == null) return false
+        if (!(visiting ?: HashSet<Visit>().also { visiting = it }).add(Visit(value, plan))) {
+            throw SefEncodingException("cyclic data: ${value::class.qualifiedName} refers back to itself")
+        }
+        return true
+    }
+
+    fun endVisit(value: Any?, plan: CodecPlan) {
+        if (value != null) visiting?.remove(Visit(value, plan))
+    }
 
     fun chargeElements(count: Int) {
         totalElements += count.toLong() + 1
@@ -34,16 +62,34 @@ internal class EncodingState(
         }
     }
 
-    fun enter() {
-        depth++
+    /** Validates an embedded value, whose depth and elements count from where it is embedded (RFC 10.2.1). */
+    fun validateRaw(bytes: ByteArray) {
+        val input = BinaryInput(bytes, configuration, depth, totalElements)
+        skipValue(input)
+        totalElements = input.totalElements
+    }
+
+    fun enter(levels: Int = 1) {
+        depth += levels
         if (depth > configuration.maxDepth) {
             throw SefEncodingException("nesting exceeds depth limit ${configuration.maxDepth}")
         }
     }
 
-    fun leave() {
-        depth--
+    fun leave(levels: Int = 1) {
+        depth -= levels
     }
+}
+
+/** A value and its plan on the current encoding path, compared by identity. */
+private class Visit(
+    private val value: Any,
+    private val plan: CodecPlan,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is Visit && value === other.value && plan === other.plan
+
+    override fun hashCode(): Int = 31 * System.identityHashCode(value) + System.identityHashCode(plan)
 }
 
 internal class ValueEncoder(
@@ -55,26 +101,39 @@ internal class ValueEncoder(
     override val serializersModule: SerializersModule
         get() = state.serializersModule
 
-    private var plan: CodecPlan = plan
+    internal var plan: CodecPlan = plan
+        private set
     private var fullValue: Boolean = fullValue
+
+    // Levels the next composite enters: its own, plus one for an enclosing
+    // option. An option adds one level, Some or None (RFC 10.2.1), but its
+    // payload has no completion callback, so a composite payload enters the
+    // option's level together with its own and leaves both in endStructure.
+    private var levels: Int = 1
 
     internal fun reset(plan: CodecPlan, fullValue: Boolean) {
         this.plan = plan
         this.fullValue = fullValue
+        levels = 1
     }
 
     override fun encodeNull() {
         val option = plan as? OptionPlan ?: reject("null requires an option plan")
         writeHeader(option)
+        state.enter()
+        state.leave()
         output.writeByte(0)
     }
 
     override fun encodeNotNullMark() {
         val option = plan as? OptionPlan ?: reject("non-null mark requires an option plan")
         writeHeader(option)
+        state.enter()
+        state.leave()
         output.writeByte(1)
         plan = option.inner
         fullValue = false
+        levels = 2
     }
 
     override fun encodeBoolean(value: Boolean) {
@@ -156,14 +215,14 @@ internal class ValueEncoder(
                 }
                 writeHeader(current)
                 state.chargeElements(current.fields.size)
-                state.enter()
-                ClassEncoder(output, current, state)
+                state.enter(levels)
+                ClassEncoder(output, current, levels, state)
             }
             is UnionPlan -> {
                 writeHeader(current)
                 state.chargeElements(1)
-                state.enter()
-                UnionEncoder(output, current, state)
+                state.enter(levels)
+                UnionEncoder(output, current, levels, state)
             }
             is ArrayPlan -> reject("array serializers must call beginCollection")
             is MapPlan -> reject("map serializers must call beginCollection")
@@ -181,8 +240,8 @@ internal class ValueEncoder(
                 writeHeader(current)
                 state.chargeElements(collectionSize)
                 writeLength(collectionSize)
-                state.enter()
-                ArrayEncoder(output, current, collectionSize, state)
+                state.enter(levels)
+                ArrayEncoder(output, current, collectionSize, levels, state)
             }
             is MapPlan -> {
                 if (collectionSize > state.configuration.maxElements) {
@@ -190,8 +249,8 @@ internal class ValueEncoder(
                 }
                 writeHeader(current)
                 state.chargeElements(collectionSize)
-                state.enter()
-                MapEncoder(output, current, collectionSize, state)
+                state.enter(levels)
+                MapEncoder(output, current, collectionSize, levels, state)
             }
             BytesPlan -> {
                 if (collectionSize > state.configuration.maxByteLength) {
@@ -236,8 +295,7 @@ internal class ValueEncoder(
     override fun encodeRaw(value: SefRaw) {
         if (plan !== RawPlan) reject("current plan is not SefRaw")
         val bytes = value.toByteArray()
-        val input = BinaryInput(bytes, state.configuration)
-        skipValue(input)
+        state.validateRaw(bytes)
         output.writeBytes(bytes)
     }
 
@@ -278,6 +336,9 @@ internal class ValueEncoder(
 
     private fun writeHeader(plan: CodecPlan) {
         if (!fullValue) return
+        if (plan.descriptorDepth > state.configuration.maxDepth) {
+            reject("descriptor nesting exceeds depth limit ${state.configuration.maxDepth}")
+        }
         output.writeBytes(requireNotNull(plan.descriptorBytes))
         fullValue = false
     }
@@ -334,7 +395,10 @@ private abstract class DelegatingCompositeEncoder(
         value: T,
     ) {
         encodeElement(descriptor, index)
+        val plan = current.plan
+        val visited = state.beginVisit(value, plan)
         serializer.serialize(current, value)
+        if (visited) state.endVisit(value, plan)
     }
 
     override fun <T : Any> encodeNullableSerializableElement(
@@ -344,7 +408,10 @@ private abstract class DelegatingCompositeEncoder(
         value: T?,
     ) {
         encodeElement(descriptor, index)
+        val plan = current.plan
+        val visited = state.beginVisit(value, plan)
         current.encodeNullableSerializableValue(serializer, value)
+        if (visited) state.endVisit(value, plan)
     }
 
     override fun shouldEncodeElementDefault(descriptor: SerialDescriptor, index: Int): Boolean = true
@@ -353,6 +420,7 @@ private abstract class DelegatingCompositeEncoder(
 private class UnionEncoder(
     private val output: BinaryOutput,
     private val plan: UnionPlan,
+    private val levels: Int,
     state: EncodingState,
 ) : AbstractEncoder(), CompositeEncoder, SefEncoder {
     override val serializersModule: SerializersModule
@@ -398,14 +466,17 @@ private class UnionEncoder(
         ) {
             reject("serializer for ${serializer.descriptor.serialName} does not match union variant $name")
         }
-        serializer.serialize(ValueEncoder(output, plan.variantsBySerialName.getValue(name), true, state), value)
+        val variant = plan.variantsBySerialName.getValue(name)
+        val visited = state.beginVisit(value, variant)
+        serializer.serialize(ValueEncoder(output, variant, true, state), value)
+        if (visited) state.endVisit(value, variant)
         valueWritten = true
     }
 
     override fun endStructure(descriptor: SerialDescriptor) {
         if (variantName == null) reject("union variant name was not encoded")
         if (!valueWritten) reject("union variant value was not encoded")
-        state.leave()
+        state.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefEncodingException(message)
@@ -414,6 +485,7 @@ private class UnionEncoder(
 private class ClassEncoder(
     private val output: BinaryOutput,
     private val plan: ClassPlan,
+    private val levels: Int,
     state: EncodingState,
 ) : DelegatingCompositeEncoder(state) {
     private val fieldOutput = BinaryOutput()
@@ -451,7 +523,7 @@ private class ClassEncoder(
                 fieldEnds[field.declarationIndex],
             )
         }
-        state.leave()
+        state.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefEncodingException(message)
@@ -461,6 +533,7 @@ private class ArrayEncoder(
     private val output: BinaryOutput,
     private val plan: ArrayPlan,
     private val size: Int,
+    private val levels: Int,
     state: EncodingState,
 ) : DelegatingCompositeEncoder(state) {
     private lateinit var pending: ValueEncoder
@@ -500,7 +573,7 @@ private class ArrayEncoder(
 
     override fun endStructure(descriptor: SerialDescriptor) {
         if (encoded != size) reject("array expected $size elements but encoded $encoded")
-        state.leave()
+        state.leave(levels)
     }
 
     private fun reject(message: String): Nothing = throw SefEncodingException(message)
@@ -510,6 +583,7 @@ private class MapEncoder(
     private val output: BinaryOutput,
     private val plan: MapPlan,
     private val size: Int,
+    private val levels: Int,
     state: EncodingState,
 ) : DelegatingCompositeEncoder(state) {
     private val elementOutput = BinaryOutput(size.coerceAtMost(1024) * 16)
@@ -551,8 +625,7 @@ private class MapEncoder(
         }
         if (
             index % 2 == 1 &&
-            plan.value is ScalarPlan &&
-            plan.value.typeCode == TypeCode.UINT32 &&
+            (plan.value as? ScalarPlan)?.typeCode == TypeCode.UINT32 &&
             value is UInt
         ) {
             startElement(index)
@@ -579,7 +652,7 @@ private class MapEncoder(
             elementOutput.writeRangeTo(output, starts[entry * 2], ends[entry * 2])
             elementOutput.writeRangeTo(output, starts[entry * 2 + 1], ends[entry * 2 + 1])
         }
-        state.leave()
+        state.leave(levels)
     }
 
     private fun startElement(index: Int) {
