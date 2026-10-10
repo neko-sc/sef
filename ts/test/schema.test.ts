@@ -62,6 +62,21 @@ describe('schema combinators', () => {
 		expect(() => array(raw as never)).toThrow(EncodeError);
 	});
 
+	test('rejects descriptor-only any as a map key, map value, or struct field', () => {
+		expect(() => map(any as never, raw)).toThrowError(
+			new EncodeError('type any is not a valid map key')
+		);
+		expect(() => map(string, any)).toThrowError(
+			new EncodeError('map value schema any is descriptor-only; use raw')
+		);
+		const fieldError = new EncodeError(
+			'struct field "dynamic" schema any is descriptor-only; use raw'
+		);
+		expect(() => struct({ dynamic: any })).toThrowError(fieldError);
+		expect(() => struct({ dynamic: field(any, 'd') })).toThrowError(fieldError);
+		expect(() => struct({ dynamic: field(any, key(uint8, 1)) })).toThrowError(fieldError);
+	});
+
 	test('rejects forged schema lookalikes', () => {
 		const forged = { kind: 'uint8', descriptor: Uint8Array.of(0x10) } as never;
 		expect(() => encode(forged, 1)).toThrow(TypeError);

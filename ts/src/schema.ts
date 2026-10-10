@@ -218,7 +218,7 @@ export function union<const V extends Readonly<Record<string, Schema<unknown>>>>
 
 export function map<K, V>(keySchema: MapKeySchema<K>, value: Schema<V>): MapSchema<K, V> {
 	const keyMeta = metaFor(keySchema);
-	metaFor(value);
+	const valueKind = metaFor(value).kind;
 	if (
 		keyMeta.kind === 'raw' ||
 		keyMeta.kind === 'option' ||
@@ -230,6 +230,9 @@ export function map<K, V>(keySchema: MapKeySchema<K>, value: Schema<V>): MapSche
 		!keyMeta.mapKey
 	) {
 		throw new EncodeError(`type ${keyMeta.kind} is not a valid map key`);
+	}
+	if (valueKind === 'any') {
+		throw new EncodeError('map value schema any is descriptor-only; use raw');
 	}
 	const schema = token<Map<K, V>>() as MapSchema<K, V>;
 	registerSchema(schema, { kind: 'map', key: keySchema, value });
@@ -309,7 +312,11 @@ export function isSchema(value: unknown): value is Schema<unknown> {
 function createInternalField(name: string, entry: ShapeEntry): InternalField {
 	const wrapped = fieldMeta.get(entry);
 	const schema = wrapped?.schema ?? (entry as Schema<unknown>);
-	metaFor(schema);
+	if (metaFor(schema).kind === 'any') {
+		throw new EncodeError(
+			`struct field ${JSON.stringify(name)} schema any is descriptor-only; use raw`
+		);
+	}
 	const wireKey = wrapped?.wireKey ?? name;
 	if (typeof wireKey !== 'string') {
 		const meta = structKeyMeta.get(wireKey);

@@ -42,7 +42,7 @@ const value = decode(profile, bytes);
 | timestamp                | `Time` from `@neko-sc/time`                            |
 | duration                 | `Duration` (`bigint` nanoseconds) from `@neko-sc/time` |
 | uuid                     | `UUID` from `@neko-sc/uuid`                            |
-| any                      | `RawValue` in dynamic payload positions                |
+| any                      | `RawValue` as an `array(any)` element                  |
 | union                    | `{ variant, value }` discriminated union               |
 | raw                      | `RawValue` as a complete value                         |
 
@@ -50,7 +50,7 @@ const value = decode(profile, bytes);
 
 Primitive schemas are exported as `bool`, `uint8`, `uint16`, `uint32`, `uint64`, `int8`, `int16`, `int32`, `int64`, `float32`, `float64`, `bytes`, `string`, `timestamp`, `duration`, `uuid`, `any`, and `raw`.
 
-`any` is descriptor-only and can be used only in dynamic payload positions such as `array(any)` or map values; `encode(any, ...)` and `decode(any, ...)` always fail. Use `raw` to encode or decode one complete `RawValue`.
+`any` is descriptor-only and can be used only as the element schema of `array(any)`. `option`, `map`, `struct`, and `union` reject it when the schema is built, or, through `lazy`, when encoding or decoding first reaches the lazy schema; a value that never reaches it, such as an empty `map(string, lazy(() => any))`, is not rejected, and `encode(any, ...)` and `decode(any, ...)` always fail. Use `raw` for one complete `RawValue`, such as a dynamic map value, struct field, or union variant.
 
 Schema objects are opaque tokens with no inspectable metadata. Build composite schemas with `option(inner)`, `array(element)`, `map(key, value)`, `struct(shape)`, and `union(variants)`. `Infer<typeof schema>` obtains the corresponding TypeScript type.
 
@@ -109,6 +109,7 @@ Struct fields are required. To add a field safely, deploy writers that include i
 - Encoding always requires a schema; there is no schemaless value inference.
 - Nested options are intentionally unsupported by schema combinators.
 - `option(any)`, `option(raw)`, `array(uint8)`, and `array(raw)` are unsupported. Use `bytes` for byte sequences and `array(any)` for dynamic arrays.
+- `any` is unsupported as a map value, struct field, or union variant. Use `raw` there.
 - 64-bit integers and durations use `bigint`.
 - Use `RawValue` as the dynamic and lossless escape hatch.
 
