@@ -91,6 +91,159 @@ func TestMarshaler_TypeDescriptorAndMapKeyRejection(t *testing.T) {
 	}
 }
 
+func TestMarshaler_NilPointerToValueReceiver(t *testing.T) {
+	type record struct {
+		Value *customValue `sef:"value"`
+	}
+	tests := []struct {
+		name  string
+		input any
+	}{
+		{name: "top level", input: (*customValue)(nil)},
+		{name: "struct field", input: record{}},
+		{name: "map value", input: map[string]*customValue{"x": nil}},
+		{name: "any", input: []any{(*customValue)(nil)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Marshal(tt.input)
+			var encodeError *EncodeError
+			require.ErrorAs(t, err, &encodeError)
+		})
+	}
+}
+
+type promotedValueReceiver struct {
+	*customValue
+}
+
+type nestedPromotedValueReceiver struct {
+	*promotedValueReceiver
+}
+
+type promotedInterfaceMarshaler struct {
+	Marshaler
+}
+
+type declaredOverPromotedMarshaler struct {
+	*customValue
+}
+
+func (declaredOverPromotedMarshaler) MarshalSEF() ([]byte, error) { return Marshal(uint8(1)) }
+
+func TestMarshaler_PromotedThroughNilEmbedded(t *testing.T) {
+	tests := []struct {
+		name  string
+		input any
+	}{
+		{name: "value outer", input: promotedValueReceiver{}},
+		{name: "pointer outer", input: &promotedValueReceiver{}},
+		{name: "nil outer of pointer receiver", input: (*embeddedPointerCustomOuter)(nil)},
+		{name: "nested outer pointer", input: nestedPromotedValueReceiver{}},
+		{name: "nested inner pointer", input: &nestedPromotedValueReceiver{&promotedValueReceiver{}}},
+		{name: "interface", input: promotedInterfaceMarshaler{}},
+		{name: "struct field", input: struct{ F promotedValueReceiver }{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			require.NotPanics(t, func() { _, err = Marshal(tt.input) })
+			var encodeError *EncodeError
+			require.ErrorAs(t, err, &encodeError)
+		})
+	}
+}
+
+func TestMarshaler_PromotedThroughNonNilEmbedded(t *testing.T) {
+	value := customValue(7)
+	tests := []struct {
+		name     string
+		input    any
+		expected []byte
+	}{
+		{name: "value outer", input: promotedValueReceiver{&value}, expected: []byte{typeUint8, 7}},
+		{name: "pointer outer", input: &promotedValueReceiver{&value}, expected: []byte{typeUint8, 7}},
+		{name: "pointer receiver", input: &embeddedPointerCustomOuter{customPointer: 7}, expected: []byte{typeUint8, 7}},
+		{name: "nested", input: nestedPromotedValueReceiver{&promotedValueReceiver{&value}}, expected: []byte{typeUint8, 7}},
+		{name: "interface", input: promotedInterfaceMarshaler{value}, expected: []byte{typeUint8, 7}},
+		{name: "unexported interface", input: promotedHiddenInterface{value}, expected: []byte{typeUint8, 7}},
+		{name: "unexported combined interface", input: promotedCodecInterface{&value}, expected: []byte{typeUint8, 7}},
+		{name: "declared over nil embedded", input: declaredOverPromotedMarshaler{}, expected: []byte{typeUint8, 1}},
+		{name: "declared over nil embedded pointer", input: &declaredOverPromotedMarshaler{}, expected: []byte{typeUint8, 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := Marshal(tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, data)
+		})
+	}
+}
+
+type customCodec interface {
+	Marshaler
+	Unmarshaler
+}
+
+type promotedCodecInterface struct {
+	customCodec
+}
+
+type hiddenMarshaler = Marshaler
+
+type promotedHiddenInterface struct {
+	hiddenMarshaler
+}
+
+type outerOfPromotedInterface struct {
+	*promotedInterfaceMarshaler
+}
+
+type nilSafePointerMarshaler struct{}
+
+func (v *nilSafePointerMarshaler) MarshalSEF() ([]byte, error) {
+	if v == nil {
+		return Marshal(uint8(0))
+	}
+	return Marshal(uint8(1))
+}
+
+func TestMarshaler_PromotedThroughInterfaceHoldingNilPointer(t *testing.T) {
+	nilValue := promotedInterfaceMarshaler{(*customValue)(nil)}
+	tests := []struct {
+		name  string
+		input any
+	}{
+		{name: "value outer", input: nilValue},
+		{name: "pointer outer", input: &nilValue},
+		{name: "other interface", input: promotedCodecInterface{(*customValue)(nil)}},
+		{name: "unexported interface", input: promotedHiddenInterface{(*customValue)(nil)}},
+		{name: "unexported interface promoting through nil", input: promotedHiddenInterface{promotedValueReceiver{}}},
+		{name: "embedded pointer outer", input: outerOfPromotedInterface{&nilValue}},
+		{name: "dynamic value promoting through nil", input: promotedInterfaceMarshaler{promotedValueReceiver{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			require.NotPanics(t, func() { _, err = Marshal(tt.input) })
+			var encodeError *EncodeError
+			require.ErrorAs(t, err, &encodeError)
+		})
+	}
+
+	t.Run("nil-safe pointer receiver", func(t *testing.T) {
+		data, err := Marshal(promotedInterfaceMarshaler{(*nilSafePointerMarshaler)(nil)})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{typeUint8, 0}, data)
+	})
+
+	t.Run("nil-safe pointer receiver in unexported interface", func(t *testing.T) {
+		data, err := Marshal(promotedHiddenInterface{(*nilSafePointerMarshaler)(nil)})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{typeUint8, 0}, data)
+	})
+}
+
 func TestMarshaler_InvalidOutputAndRollback(t *testing.T) {
 	tests := []struct {
 		name string
