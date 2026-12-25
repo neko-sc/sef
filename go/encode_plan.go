@@ -15,8 +15,6 @@ import (
 	"unicode/utf8"
 	"unsafe"
 	"uuid"
-
-	googleuuid "github.com/google/uuid"
 )
 
 type encodeFunc func(e *encodeState, v reflect.Value) error
@@ -353,10 +351,7 @@ func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 // types, avoiding the head-append plus payload-call pair on the hottest
 // paths (map values, map keys, any elements).
 func fusedScalarFull(t reflect.Type) encodeFunc {
-	switch t {
-	case timeType, uuidType, googleUUIDType, bytesKeyType:
-		return nil
-	case durationType:
+	if t == durationType {
 		return func(e *encodeState, v reflect.Value) error {
 			e.buf = append(e.buf, typeDuration)
 			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
@@ -438,22 +433,6 @@ func fusedScalarFull(t reflect.Type) encodeFunc {
 	}
 }
 
-// uuidEncoder builds the payload encoder for a [16]byte UUID type. Both the
-// standard library uuid.UUID and github.com/google/uuid's UUID share the same
-// layout and encode identically.
-func uuidEncoder[U ~[16]byte]() encodeFunc {
-	return func(e *encodeState, v reflect.Value) error {
-		var u U
-		if v.CanAddr() {
-			u = *(*U)(v.Addr().UnsafePointer())
-		} else {
-			u = v.Interface().(U) //nolint:errcheck // The plan is built only for the exact U type.
-		}
-		e.buf = append(e.buf, u[:]...)
-		return nil
-	}
-}
-
 func buildEncodePayload(t reflect.Type) (encodeFunc, error) {
 	switch t {
 	case timeType:
@@ -474,9 +453,16 @@ func buildEncodePayload(t reflect.Type) (encodeFunc, error) {
 			return nil
 		}, nil
 	case uuidType:
-		return uuidEncoder[uuid.UUID](), nil
-	case googleUUIDType:
-		return uuidEncoder[googleuuid.UUID](), nil
+		return func(e *encodeState, v reflect.Value) error {
+			var u uuid.UUID
+			if v.CanAddr() {
+				u = *(*uuid.UUID)(v.Addr().UnsafePointer())
+			} else {
+				u = v.Interface().(uuid.UUID) //nolint:errcheck // The plan is built only for the exact uuid.UUID type.
+			}
+			e.buf = append(e.buf, u[:]...)
+			return nil
+		}, nil
 	}
 	switch t.Kind() {
 	case reflect.Bool:

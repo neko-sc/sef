@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 	"unsafe"
+	"uuid"
 )
 
 const (
@@ -82,7 +83,7 @@ func decodeAnyInto(d *decodeState, v reflect.Value) error {
 // scalars as their SEF-typed Go counterparts, options as typed pointers,
 // typed arrays as typed slices, maps as map[any]any (bytes keys become
 // [N]byte, the hashable form), tags as time.Time (UTC), time.Duration, and
-// github.com/google/uuid's uuid.UUID.
+// uuid.UUID.
 func (d *decodeState) decodeAny() (any, error) {
 	return d.decodeAnyValue(false)
 }
@@ -337,12 +338,12 @@ func buildDecodePayloadAt(t reflect.Type, planFor decodePlanForFunc) (decodePoin
 			d.offset += 8
 			return nil
 		}, 8
-	case uuidType, googleUUIDType:
+	case uuidType:
 		return func(d *decodeState, p unsafe.Pointer) error {
 			if err := d.need(16); err != nil {
 				return err
 			}
-			copy((*(*[16]byte)(p))[:], d.data[d.offset:])
+			copy((*(*uuid.UUID)(p))[:], d.data[d.offset:])
 			d.offset += 16
 			return nil
 		}, 16

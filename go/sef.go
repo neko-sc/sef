@@ -10,10 +10,9 @@
 // int64 and uint64, string to string, []byte and byte arrays to bytes,
 // pointers to options (nil is None), slices to typed arrays ([]any to
 // array(any)), maps and structs to maps, time.Time to the timestamp tag,
-// time.Duration to the duration tag, and both the standard library uuid.UUID
-// and github.com/google/uuid's UUID to the uuid tag (decoding into any yields
-// github.com/google/uuid's UUID). Nil and empty slices or maps have the same
-// SEF representation; use *T when presence must be preserved.
+// time.Duration to the duration tag, and uuid.UUID to the uuid tag.
+// Nil and empty slices or maps have the same SEF representation; use *T when
+// presence must be preserved.
 //
 // Structs encode as maps with string keys taken from the `sef` struct tag
 // (or the field name), or fixed-width integer keys selected by key=; every

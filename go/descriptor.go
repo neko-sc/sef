@@ -5,8 +5,6 @@ import (
 	"sync"
 	"time"
 	"uuid"
-
-	googleuuid "github.com/google/uuid"
 )
 
 // Type byte registry (RFC §3.5).
@@ -58,7 +56,6 @@ var (
 	timeType        = reflect.TypeFor[time.Time]()
 	durationType    = reflect.TypeFor[time.Duration]()
 	uuidType        = reflect.TypeFor[uuid.UUID]()
-	googleUUIDType  = reflect.TypeFor[googleuuid.UUID]()
 	rawType         = reflect.TypeFor[Raw]()
 	unionGoType     = reflect.TypeFor[Union]()
 	bytesKeyType    = reflect.TypeFor[BytesKey]()
@@ -82,7 +79,7 @@ func validMapKeyType(t reflect.Type) error {
 		return encodeErrorf("sef: custom SEF type %s is not a valid map key type", t)
 	}
 	switch t {
-	case timeType, durationType, uuidType, googleUUIDType:
+	case timeType, durationType, uuidType:
 		return encodeErrorf("sef: %s is not a valid map key type (tags are not permitted as keys)", t)
 	case bytesKeyType:
 		return nil
@@ -157,7 +154,7 @@ func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{
 		return []byte{typeTimestamp}, nil
 	case durationType:
 		return []byte{typeDuration}, nil
-	case uuidType, googleUUIDType:
+	case uuidType:
 		return []byte{typeUUID}, nil
 	case bytesKeyType:
 		return []byte{typeBytes}, nil
@@ -279,7 +276,7 @@ func typeFromDescriptor(descriptor []byte) (reflect.Type, int, error) {
 	case typeDuration:
 		return durationType, 1, nil
 	case typeUUID:
-		return googleUUIDType, 1, nil
+		return uuidType, 1, nil
 	default:
 		return nil, 0, encodeErrorf("sef: no Go mapping for descriptor byte 0x%02X", b)
 	}
