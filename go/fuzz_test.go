@@ -15,14 +15,17 @@ func FuzzValidate(f *testing.F) {
 	f.Add([]byte{typeUnion, 0x01, 0x61, typeUint8, 0x07})
 	f.Add([]byte{typeUnion, 0x01, 0x78, typeUnion, 0x01, 0x79, typeBool, 0x01})
 	f.Add([]byte{typeArray, typeUnion, 0x01, 0x01, 0x61, typeUint8, 0x07})
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if Validate(data) != nil {
 			return
 		}
+
 		var v any
 		if err := Unmarshal(data, &v); err != nil {
 			t.Fatalf("Validate accepted but Unmarshal rejected: %v", err)
 		}
+
 		reencoded, err := Marshal(v)
 		if err != nil {
 			t.Fatalf("re-encode failed: %v", err)
@@ -33,9 +36,7 @@ func FuzzValidate(f *testing.F) {
 	})
 }
 
-// fuzzTarget covers every specialized decode path: struct field offsets,
-// leaf pointer decoders, slice element loops, string backing arrays, map
-// temporaries, and tag types.
+// fuzzTarget combines pointer, slice, map and tag decoders at struct field offsets.
 type fuzzTarget struct {
 	ID     uint64            `sef:"id"`
 	Name   string            `sef:"name"`
@@ -72,11 +73,7 @@ type fuzzIntegerKey struct {
 	Value uint8 `sef:"1,key=uint16"`
 }
 
-// fuzzTargets holds one constructor per distinct decode-plan shape: scalar
-// pointer paths, every specialized slice loop, each map key category, struct
-// variants (flat, nested, recursive, headless fields), tags, Raw, and any.
-// Every fuzz input is tried against all of them, so bytes crafted for one
-// shape also probe the mismatch and rewind paths of the others.
+// fuzzTargets includes distinct plan shapes so each seed also probes mismatches and rewinds.
 var fuzzTargets = []func() any{
 	func() any { return new(bool) },
 	func() any { return new(uint8) },
@@ -86,6 +83,7 @@ var fuzzTargets = []func() any{
 	func() any { return new(float64) },
 	func() any { return new(string) },
 	func() any { return new([]byte) },
+	func() any { return new([][]byte) },
 	func() any { return new([4]byte) },
 	func() any { return new(*uint32) },
 	func() any { return new(**string) },
@@ -133,15 +131,19 @@ type fuzzRoundValue struct {
 	Joined time.Time         `sef:"joined"`
 }
 
-// FuzzUnmarshalTyped tries every fuzz input against every target shape.
-// Acceptance into a typed target implies full validity, and the decoded
-// value must re-encode deterministically.
+// FuzzUnmarshalTyped checks that accepted inputs validate and re-encode deterministically.
 func FuzzUnmarshalTyped(f *testing.F) {
 	seeds := []any{
 		fuzzTarget{
-			ID: 7, Name: "seed", Email: new("s@example.com"), Active: true,
-			Score: 2.5, Tags: []string{"a", ""}, Nums: []float64{1, -2},
-			Meta: map[string]uint32{"k": 9}, Joined: time.Unix(1719100800, 1).UTC(),
+			ID:     7,
+			Name:   "seed",
+			Email:  new("s@example.com"),
+			Active: true,
+			Score:  2.5,
+			Tags:   []string{"a", ""},
+			Nums:   []float64{1, -2},
+			Meta:   map[string]uint32{"k": 9},
+			Joined: time.Unix(1719100800, 1).UTC(),
 		},
 		fuzzNested{Inner: fuzzInner{N: 1, S: new("x")}, Opt: new(fuzzInner{N: 2})},
 		fuzzNode{Value: 1, Next: new(fuzzNode{Value: 2})},
@@ -154,11 +156,13 @@ func FuzzUnmarshalTyped(f *testing.F) {
 		fuzzIntegerKey{Value: 1},
 		customValue(4),
 		[]string{"a", ""},
+		[][]byte{{1, 2}, {}, {3}},
 		[]time.Duration{time.Second},
 		map[any]any{"k": uint8(1)},
 		[4]byte{1, 2, 3, 4},
 		uuid.Nil(),
 	}
+
 	for _, seed := range seeds {
 		data, err := Marshal(seed)
 		if err != nil {
@@ -166,46 +170,51 @@ func FuzzUnmarshalTyped(f *testing.F) {
 		}
 		f.Add(data)
 	}
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, newTarget := range fuzzTargets {
-			target := newTarget()
-			if Unmarshal(data, target) != nil {
-				continue
-			}
-			if err := Validate(data); err != nil {
-				t.Fatalf("%T: Unmarshal accepted but Validate rejected: %v", target, err)
-			}
-			reencoded, err := Marshal(reflect.ValueOf(target).Elem().Interface())
-			if err != nil {
-				t.Fatalf("%T: re-encode failed: %v", target, err)
-			}
-			second := newTarget()
-			if err := Unmarshal(reencoded, second); err != nil {
-				t.Fatalf("%T: re-decode failed: %v", target, err)
-			}
-			final, err := Marshal(reflect.ValueOf(second).Elem().Interface())
-			if err != nil {
-				t.Fatalf("%T: second re-encode failed: %v", target, err)
-			}
-			if string(final) != string(reencoded) {
-				t.Fatalf("%T: non-deterministic round-trip:\n first  % X\n second % X", target, reencoded, final)
+			for _, alias := range []bool{false, true} {
+				options := UnmarshalOptions{AliasBytes: alias}
+				target := newTarget()
+				if options.Unmarshal(data, target) != nil {
+					continue
+				}
+
+				if err := Validate(data); err != nil {
+					t.Fatalf("%T: Unmarshal accepted but Validate rejected: %v", target, err)
+				}
+
+				reencoded, err := Marshal(reflect.ValueOf(target).Elem().Interface())
+				if err != nil {
+					t.Fatalf("%T: re-encode failed: %v", target, err)
+				}
+
+				second := newTarget()
+				if err := options.Unmarshal(reencoded, second); err != nil {
+					t.Fatalf("%T: re-decode failed: %v", target, err)
+				}
+				final, err := Marshal(reflect.ValueOf(second).Elem().Interface())
+				if err != nil {
+					t.Fatalf("%T: second re-encode failed: %v", target, err)
+				}
+				if string(final) != string(reencoded) {
+					t.Fatalf("%T: non-deterministic round-trip:\n first  % X\n second % X", target, reencoded, final)
+				}
 			}
 		}
 	})
 }
 
-// FuzzRoundTrip drives the encoder with arbitrary field values: random
-// floats include NaN and negative zero (exercising canonicalization) and
-// random strings exercise map-key sorting and VLQ length boundaries.
-// Marshal must always produce a valid message that round-trips
-// byte-identically. Strings are sanitized first: Go strings carrying
-// invalid UTF-8 have no SEF encoding.
+// FuzzRoundTrip checks that valid UTF-8 inputs produce canonical, byte-stable messages.
 func FuzzRoundTrip(f *testing.F) {
+	enc := MustCompileEncoder[fuzzRoundValue](MarshalOptions{})
 	f.Add(uint64(1), "name", "k1", "k2", 1.5, float32(-2.5), int64(-3), []byte{1, 2}, true, int64(1719100800), uint32(500))
+
 	f.Fuzz(func(t *testing.T, id uint64, name, key1, key2 string, score float64, ratio float32, count int64, blob []byte, active bool, sec int64, nanos uint32) {
 		name = strings.ToValidUTF8(name, "�")
 		key1 = strings.ToValidUTF8(key1, "�")
 		key2 = strings.ToValidUTF8(key2, "�")
+
 		value := fuzzRoundValue{
 			ID:     id,
 			Name:   name,
@@ -220,17 +229,25 @@ func FuzzRoundTrip(f *testing.F) {
 			Meta:   map[string]uint32{key1: uint32(id), key2: nanos, name: 7},
 			Joined: time.Unix(sec, int64(nanos)).UTC(),
 		}
+
 		data, err := Marshal(value)
 		if err != nil {
 			t.Fatalf("Marshal failed: %v", err)
 		}
+
+		compiled, err := enc.Marshal(&value)
+		if err != nil || string(compiled) != string(data) {
+			t.Fatalf("compiled encoding mismatch: %v\n Marshal % X\n compiled % X", err, data, compiled)
+		}
 		if err := Validate(data); err != nil {
 			t.Fatalf("Marshal produced an invalid message: %v", err)
 		}
+
 		var out fuzzRoundValue
 		if err := Unmarshal(data, &out); err != nil {
 			t.Fatalf("decode of own encoding failed: %v", err)
 		}
+
 		reencoded, err := Marshal(out)
 		if err != nil {
 			t.Fatalf("re-encode failed: %v", err)

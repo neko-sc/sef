@@ -2,7 +2,6 @@ package sef
 
 import (
 	"reflect"
-	"sync"
 	"time"
 	"uuid"
 )
@@ -38,8 +37,7 @@ const (
 	typeUUID      byte = 0xC2
 )
 
-// Float canonicalization bit patterns (RFC §4.5.1): negative zero must be
-// encoded as positive zero, and every NaN as the single canonical quiet NaN.
+// RFC §4.5.1 requires positive zero for both signs of zero and one canonical quiet NaN.
 const (
 	negZeroBits32  = 0x80000000
 	exponentMask32 = 0x7F800000
@@ -53,14 +51,17 @@ const (
 )
 
 var (
-	timeType        = reflect.TypeFor[time.Time]()
-	durationType    = reflect.TypeFor[time.Duration]()
-	uuidType        = reflect.TypeFor[uuid.UUID]()
-	rawType         = reflect.TypeFor[Raw]()
-	unionGoType     = reflect.TypeFor[Union]()
-	bytesKeyType    = reflect.TypeFor[BytesKey]()
-	anyType         = reflect.TypeFor[any]()
-	byteType        = reflect.TypeFor[byte]()
+	timeType     = reflect.TypeFor[time.Time]()
+	durationType = reflect.TypeFor[time.Duration]()
+	uuidType     = reflect.TypeFor[uuid.UUID]()
+
+	rawType      = reflect.TypeFor[Raw]()
+	unionGoType  = reflect.TypeFor[Union]()
+	bytesKeyType = reflect.TypeFor[BytesKey]()
+
+	anyType  = reflect.TypeFor[any]()
+	byteType = reflect.TypeFor[byte]()
+
 	marshalerType   = reflect.TypeFor[Marshaler]()
 	unmarshalerType = reflect.TypeFor[Unmarshaler]()
 )
@@ -71,19 +72,20 @@ func scalarKeyType(b byte) bool {
 		b == typeBytes || b == typeString
 }
 
-// validMapKeyType checks that a Go map key type maps to a scalar SEF key
-// type (RFC §4.9.1). Tags are not permitted as keys.
+// validMapKeyType excludes tags even when their underlying types are scalar keys (RFC §4.9.1).
 func validMapKeyType(t reflect.Type) error {
 	if t.Implements(marshalerType) || reflect.PointerTo(t).Implements(marshalerType) ||
 		t.Implements(unmarshalerType) || reflect.PointerTo(t).Implements(unmarshalerType) {
 		return encodeErrorf("sef: custom SEF type %s is not a valid map key type", t)
 	}
+
 	switch t {
 	case timeType, durationType, uuidType:
 		return encodeErrorf("sef: %s is not a valid map key type (tags are not permitted as keys)", t)
 	case bytesKeyType:
 		return nil
 	}
+
 	switch t.Kind() {
 	case reflect.String, reflect.Bool,
 		reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Int,
@@ -104,39 +106,29 @@ func validMapKeyType(t reflect.Type) error {
 	}
 }
 
-// descriptorFor builds the type descriptor for a Go type (RFC §5). The
-// descriptor is static per type. Go allows types like `type S []S` whose
-// descriptor would be infinite; path holds the pointer, slice, and array types
-// being expanded, so a repeat is rejected. Finite descriptors are checked
-// against the configured depth limit where value heads are read or written.
-func descriptorFor(t reflect.Type) ([]byte, error) {
-	return descriptorForWith(t, true, map[reflect.Type]struct{}{})
+// descriptorFor rejects infinite descriptors such as type S []S but leaves depth checks to value heads (RFC §5).
+func (planner *Planner) descriptorFor(t reflect.Type) ([]byte, error) {
+	return planner.descriptorForWith(t, true, map[reflect.Type]struct{}{})
 }
 
-func descriptorForOrdinary(t reflect.Type) ([]byte, error) {
-	return descriptorForWith(t, false, map[reflect.Type]struct{}{})
+func (planner *Planner) descriptorForOrdinary(t reflect.Type) ([]byte, error) {
+	return planner.descriptorForWith(t, false, map[reflect.Type]struct{}{})
 }
 
-// descriptors holds every descriptor that passed the custom check, so the
-// plans for a nested type and for each of its element types share one
-// expansion instead of each repeating it. Failures are not held: an infinite
-// descriptor is reported at the first type its expansion repeats, which
-// depends on where the expansion started. Like reflect's own type cache, which
-// already retains every type built from a wire descriptor, it is unbounded.
-var descriptors sync.Map // reflect.Type -> []byte
-
-func descriptorForWith(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
-	if descriptor, ok := descriptors.Load(t); ok {
+// Failures cannot be cached because the first repeated type depends on the starting point.
+func (planner *Planner) descriptorForWith(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
+	if descriptor, ok := planner.descriptors.Load(t); ok {
 		return descriptor.([]byte), nil //nolint:errcheck // Only []byte values are stored.
 	}
-	descriptor, err := expandDescriptor(t, custom, path)
+
+	descriptor, err := planner.expandDescriptor(t, custom, path)
 	if err == nil && custom {
-		descriptors.Store(t, descriptor)
+		planner.descriptors.Store(t, descriptor)
 	}
 	return descriptor, err
 }
 
-func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
+func (planner *Planner) expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{}) ([]byte, error) {
 	if custom && (t.Implements(marshalerType) || t.Implements(unmarshalerType) ||
 		(t.Kind() != reflect.Pointer && (reflect.PointerTo(t).Implements(marshalerType) || reflect.PointerTo(t).Implements(unmarshalerType)))) {
 		return nil, encodeErrorf("sef: custom SEF type %s has no static type; use it where a self-describing value is expected (struct field, map value, any)", t)
@@ -145,6 +137,7 @@ func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{
 		return nil, encodeErrorf("sef: type %s has an infinitely nested descriptor", t)
 	}
 	path[t] = struct{}{}
+
 	switch t {
 	case rawType:
 		return nil, encodeErrorf("sef: %s has no static SEF type; use it where a self-describing value is expected (struct field, map value, any)", t)
@@ -159,6 +152,7 @@ func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{
 	case bytesKeyType:
 		return []byte{typeBytes}, nil
 	}
+
 	switch t.Kind() {
 	case reflect.Bool:
 		return []byte{typeBool}, nil
@@ -185,7 +179,7 @@ func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{
 	case reflect.String:
 		return []byte{typeString}, nil
 	case reflect.Pointer:
-		inner, err := descriptorForWith(t.Elem(), true, path)
+		inner, err := planner.descriptorForWith(t.Elem(), true, path)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +192,7 @@ func expandDescriptor(t reflect.Type, custom bool, path map[reflect.Type]struct{
 			!reflect.PointerTo(t.Elem()).Implements(marshalerType) && !reflect.PointerTo(t.Elem()).Implements(unmarshalerType) {
 			return []byte{typeBytes}, nil
 		}
-		elem, err := descriptorForWith(t.Elem(), true, path)
+		elem, err := planner.descriptorForWith(t.Elem(), true, path)
 		if err != nil {
 			return nil, err
 		}
@@ -222,9 +216,7 @@ func descriptorForInterface(t reflect.Type) ([]byte, error) {
 	return []byte{typeUnion}, nil
 }
 
-// typeFromDescriptor maps a validated descriptor back to the Go type produced
-// when decoding into any. It consumes exactly one descriptor and returns the
-// number of bytes used.
+// typeFromDescriptor returns the Go type for decoding into any and the length of one validated descriptor.
 func typeFromDescriptor(descriptor []byte) (reflect.Type, int, error) {
 	switch b := descriptor[0]; b {
 	case typeBool:

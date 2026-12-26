@@ -17,18 +17,19 @@ import (
 	"uuid"
 )
 
+type encodePointerFunc func(e *encodeState, p unsafe.Pointer) error
+
 type encodeFunc func(e *encodeState, v reflect.Value) error
 
-// An encodePlan is the compiled encoder for one Go type. head holds the type
-// byte plus descriptor (static per type); payload writes the payload only
-// (used where a shared descriptor already stated the type); full writes a
-// complete self-describing value.
+// encodePlan omits the head for payloads whose type is already known from a shared descriptor.
 type encodePlan struct {
-	head    []byte
-	payload encodeFunc
-	full    encodeFunc
-	// receiverError, set only on Marshaler plans, reports why calling
-	// MarshalSEF on a value would panic.
+	head          []byte
+	payload, full struct {
+		value encodeFunc
+		at    encodePointerFunc
+	}
+
+	// receiverError guards Marshaler calls that would panic.
 	receiverError func(v reflect.Value) error
 	err           error
 }
@@ -36,33 +37,36 @@ type encodePlan struct {
 func (p *encodePlan) fail(err error) {
 	p.err = err
 	fn := func(*encodeState, reflect.Value) error { return err }
-	p.payload, p.full = fn, fn
+	p.payload.value, p.full.value = fn, fn
 }
 
-var encodePlans planCache[encodePlan]
+func (planner *Planner) encodePlanFor(t reflect.Type) *encodePlan {
+	return planner.encodePlans.For(t, planner.buildEncodePlan, func(p *encodePlan) bool { return p.err != nil })
+}
 
-func encodePlanFor(t reflect.Type) *encodePlan    { return encodePlans.For(t, buildEncodePlan) }
-func encodePlanLocked(t reflect.Type) *encodePlan { return encodePlans.locked(t, buildEncodePlan) }
+func (planner *Planner) encodePlanLocked(t reflect.Type) *encodePlan {
+	return planner.encodePlans.locked(t, planner.buildEncodePlan)
+}
 
-func buildEncodePlan(p *encodePlan, t reflect.Type) {
+func (planner *Planner) buildEncodePlan(p *encodePlan, t reflect.Type) {
 	if t.Kind() == reflect.Interface && t.NumMethod() != 0 {
-		buildOrdinaryEncodePlan(p, t)
+		planner.buildOrdinaryEncodePlan(p, t)
 		return
 	}
 	if t.Implements(marshalerType) {
-		buildMarshalerEncodePlan(p, t, false)
+		planner.buildMarshalerEncodePlan(p, t, false)
 		return
 	}
 	if t.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(marshalerType) {
-		buildMarshalerEncodePlan(p, t, true)
+		planner.buildMarshalerEncodePlan(p, t, true)
 		return
 	}
-	buildOrdinaryEncodePlan(p, t)
+	planner.buildOrdinaryEncodePlan(p, t)
 }
 
 func buildDynamicUnionEncodePlan(p *encodePlan) {
 	p.head = []byte{typeUnion}
-	p.payload = func(e *encodeState, v reflect.Value) error {
+	p.payload.value = func(e *encodeState, v reflect.Value) error {
 		variant := v.Field(0).String()
 		if variant == "" {
 			return encodeErrorf("sef: union variant name must not be empty")
@@ -74,6 +78,7 @@ func buildDynamicUnionEncodePlan(p *encodePlan) {
 		if value.IsNil() {
 			return encodeErrorf("sef: cannot encode untyped nil: absence must be a typed nil pointer (option)")
 		}
+
 		e.buf = appendVLQ(e.buf, uint64(len(variant)))
 		e.buf = append(e.buf, variant...)
 		if err := e.enter(); err != nil {
@@ -85,18 +90,20 @@ func buildDynamicUnionEncodePlan(p *encodePlan) {
 		e.depth--
 		return nil
 	}
-	p.full = func(e *encodeState, v reflect.Value) error {
+
+	p.full.value = func(e *encodeState, v reflect.Value) error {
 		e.buf = append(e.buf, typeUnion)
-		return p.payload(e, v)
+		return p.payload.value(e, v)
 	}
 }
 
-func buildRegisteredUnionEncodePlan(p *encodePlan, t reflect.Type) {
+func (planner *Planner) buildRegisteredUnionEncodePlan(p *encodePlan, t reflect.Type) {
 	spec := unionSpecFor(t)
 	if spec == nil {
 		p.fail(encodeErrorf("sef: cannot encode unregistered non-empty interface type %s; call RegisterUnion", t))
 		return
 	}
+
 	type encoder struct {
 		variant unionVariantSpec
 		plan    *encodePlan
@@ -104,60 +111,65 @@ func buildRegisteredUnionEncodePlan(p *encodePlan, t reflect.Type) {
 	}
 	encoders := make(map[reflect.Type]encoder, len(spec.byType))
 	for typ, variant := range spec.byType {
-		plan, pointer := unionVariantEncodePlan(variant)
+		plan, pointer := planner.unionVariantEncodePlan(variant)
 		encoders[typ] = encoder{variant: variant, plan: plan, pointer: pointer}
 	}
+
 	p.head = []byte{typeUnion}
-	p.payload = func(e *encodeState, v reflect.Value) error {
+	p.payload.value = func(e *encodeState, v reflect.Value) error {
 		if v.IsNil() {
 			return encodeErrorf("sef: cannot encode nil %s union", t)
 		}
+
 		value := v.Elem()
 		entry, ok := encoders[value.Type()]
 		if !ok {
 			return encodeErrorf("sef: dynamic type %s is not registered for union %s", value.Type(), t)
 		}
+
 		e.buf = append(e.buf, entry.variant.encodedName...)
 		if err := e.enter(); err != nil {
 			return err
 		}
 		if !entry.pointer {
-			if err := entry.plan.full(e, value); err != nil {
+			if err := entry.plan.full.value(e, value); err != nil {
 				return err
 			}
 			e.depth--
 			return nil
 		}
+
 		if value.IsNil() {
 			return encodeErrorf("sef: cannot encode nil pointer variant %s for union %s", value.Type(), t)
 		}
-		// A pointer variant is dereferenced here rather than by an option plan,
-		// so it must join the cycle tracking itself.
+
+		// Pointer variants bypass the option plan's cycle tracking.
 		if err := e.beginVisit(value); err != nil {
 			return err
 		}
-		if err := entry.plan.full(e, value.Elem()); err != nil {
+		if err := entry.plan.full.value(e, value.Elem()); err != nil {
 			return err
 		}
 		e.endVisit(value)
 		e.depth--
 		return nil
 	}
-	p.full = func(e *encodeState, v reflect.Value) error {
+
+	p.full.value = func(e *encodeState, v reflect.Value) error {
 		e.buf = append(e.buf, typeUnion)
-		return p.payload(e, v)
+		return p.payload.value(e, v)
 	}
 }
 
-func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
-	// *T borrows a value-receiver MarshalSEF from T, which Go cannot call
-	// through a nil pointer, and SEF has no untyped null to write instead.
+func (planner *Planner) buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
+	// Go cannot call a value receiver through nil, and SEF has no untyped null.
 	valueReceiver := t.Kind() == reflect.Pointer && t.Elem().Implements(marshalerType)
 	base := t
 	if t.Kind() == reflect.Pointer {
 		base = t.Elem()
 	}
 	promotion := marshalerPromotion(base)
+
 	p.receiverError = func(v reflect.Value) error {
 		if v.Kind() == reflect.Pointer && v.IsNil() {
 			if valueReceiver {
@@ -174,18 +186,19 @@ func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
 				return encodeErrorf("sef: cannot encode %s: MarshalSEF is promoted through nil embedded %s", t, step.typ)
 			}
 			if embedded.Kind() == reflect.Interface {
-				// The promoted method calls MarshalSEF on the dynamic value,
-				// whose own plan knows when that receiver is uncallable.
-				return encodePlanFor(embedded.Elem().Type()).receiverError(embedded.Elem())
+				// Only the dynamic value's plan knows whether the promoted receiver is callable.
+				return planner.encodePlanFor(embedded.Elem().Type()).receiverError(embedded.Elem())
 			}
 			embedded = reflect.Indirect(embedded)
 		}
 		return nil
 	}
-	p.full = func(e *encodeState, v reflect.Value) error {
+
+	p.full.value = func(e *encodeState, v reflect.Value) error {
 		if err := p.receiverError(v); err != nil {
 			return err
 		}
+
 		start := len(e.buf)
 		marshalerValue := v
 		if address {
@@ -196,6 +209,7 @@ func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
 			}
 			marshalerValue = v.Addr()
 		}
+
 		data, err := marshalerValue.Interface().(Marshaler).MarshalSEF() //nolint:errcheck // Method-set check above proves this assertion.
 		if err != nil {
 			e.buf = e.buf[:start]
@@ -208,32 +222,30 @@ func buildMarshalerEncodePlan(p *encodePlan, t reflect.Type, address bool) {
 		e.buf = append(e.buf, data...)
 		return nil
 	}
-	p.payload = func(*encodeState, reflect.Value) error {
+
+	p.payload.value = func(*encodeState, reflect.Value) error {
 		return encodeErrorf("sef: custom SEF type %s cannot appear under a type descriptor", t)
 	}
 }
 
-// A promotionStep is one embedded field on the path through which a struct
-// inherits MarshalSEF. dereferenced marks the pointers and interfaces that the
-// compiler-generated promotion wrapper dereferences, so they must not be nil.
+// promotionStep marks the embedded pointers and interfaces a generated MarshalSEF wrapper must dereference.
 type promotionStep struct {
 	typ          reflect.Type
 	index        int
 	dereferenced bool
 }
 
-// marshalerPromotion returns the embedded field path through which t or *t
-// inherits MarshalSEF, or nil when the method is declared on t or *t.
-// Following Go's selector rule, the provider is the shallowest embedded field
-// whose method set holds MarshalSEF; the compiler has proven it unique.
+// marshalerPromotion returns the unique shallowest provider's path, or nil for a directly declared MarshalSEF.
 func marshalerPromotion(t reflect.Type) []promotionStep {
 	if t.Kind() != reflect.Struct || declaresMarshaler(t) {
 		return nil
 	}
+
 	type candidate struct {
 		typ  reflect.Type
 		path []promotionStep
 	}
+
 	level := []candidate{{typ: t}}
 	visited := []reflect.Type{t}
 	for len(level) > 0 {
@@ -250,15 +262,15 @@ func marshalerPromotion(t reflect.Type) []promotionStep {
 					!embedded.Implements(marshalerType) && !reflect.PointerTo(embedded).Implements(marshalerType) {
 					continue
 				}
+
 				path := append(slices.Clone(current.path), promotionStep{typ: field.Type, index: i, dereferenced: pointer})
 				if embedded.Kind() == reflect.Struct && !declaresMarshaler(embedded) {
 					visited = append(visited, embedded)
 					next = append(next, candidate{typ: embedded, path: path})
 					continue
 				}
-				// The provider declares MarshalSEF. A pointer-receiver method
-				// accepts a nil embedded pointer as its receiver; a value
-				// receiver or an interface needs a non-nil one.
+
+				// Only a pointer receiver can accept a nil embedded pointer.
 				path[len(path)-1].dereferenced = embedded.Kind() == reflect.Interface || pointer && embedded.Implements(marshalerType)
 				return path
 			}
@@ -268,9 +280,7 @@ func marshalerPromotion(t reflect.Type) []promotionStep {
 	return nil
 }
 
-// declaresMarshaler reports whether t declares MarshalSEF on t or *t itself.
-// Reflection lists declared and promoted methods alike; only the wrappers the
-// compiler generates for promotion are positioned at <autogenerated>.
+// declaresMarshaler distinguishes promoted methods by their compiler-generated <autogenerated> location.
 func declaresMarshaler(t reflect.Type) bool {
 	method, ok := t.MethodByName("MarshalSEF")
 	if !ok {
@@ -279,30 +289,16 @@ func declaresMarshaler(t reflect.Type) bool {
 	if !ok {
 		return false
 	}
+
 	file, _ := runtime.FuncForPC(method.Func.Pointer()).FileLine(method.Func.Pointer())
 	return file != "<autogenerated>"
 }
 
-func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
-	if t == bytesKeyType {
-		p.head = []byte{typeBytes}
-		p.payload = func(e *encodeState, v reflect.Value) error {
-			s := v.Field(0).String()
-			e.buf = appendVLQ(e.buf, uint64(len(s)))
-			e.buf = append(e.buf, s...)
-			return nil
-		}
-		p.full = func(e *encodeState, v reflect.Value) error {
-			s := v.Field(0).String()
-			e.buf = appendVLQ(append(e.buf, typeBytes), uint64(len(s)))
-			e.buf = append(e.buf, s...)
-			return nil
-		}
-		return
-	}
+func (planner *Planner) buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 	if t == rawType {
-		p.full = encodeRawValue
-		p.payload = func(*encodeState, reflect.Value) error {
+		p.full.value = func(e *encodeState, v reflect.Value) error { return encodeRawValue(e, v.Bytes()) }
+		p.full.at = func(e *encodeState, ptr unsafe.Pointer) error { return encodeRawValue(e, *(*Raw)(ptr)) }
+		p.payload.value = func(*encodeState, reflect.Value) error {
 			return encodeErrorf("sef: Raw cannot appear under a type descriptor")
 		}
 		return
@@ -313,33 +309,50 @@ func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 	}
 	if t.Kind() == reflect.Interface {
 		if t.NumMethod() != 0 {
-			buildRegisteredUnionEncodePlan(p, t)
+			planner.buildRegisteredUnionEncodePlan(p, t)
 			return
 		}
-		// Behind the `any` descriptor an element is a full value, so payload
-		// and full coincide.
-		p.payload, p.full = encodeAnyValue, encodeAnyValue
+		// An any descriptor requires a complete value for each element.
+		p.payload.value, p.full.value = encodeAnyValue, encodeAnyValue
 		return
 	}
-	head, err := descriptorForOrdinary(t)
+
+	head, err := planner.descriptorForOrdinary(t)
 	if err != nil {
 		p.fail(err)
 		return
 	}
-	payload, err := buildEncodePayload(t)
-	if err != nil {
-		p.fail(err)
-		return
+
+	p.buildScalarPayload(t)
+	if p.payload.value == nil {
+		p.payload.value, p.payload.at, err = planner.buildContainerPayload(t)
+		if err != nil {
+			p.fail(err)
+			return
+		}
 	}
+
 	p.head = head
-	p.payload = payload
-	if fused := fusedScalarFull(t); fused != nil {
-		p.full = fused
-		return
+	if t.Kind() == reflect.String {
+		p.full.value = encodeStringValue
+	} else {
+		p.full.value = withEncodeHead(t, head, p.payload.value)
 	}
-	descriptorDepth := len(head) - 1
-	p.full = func(e *encodeState, v reflect.Value) error {
-		if err := e.checkDescriptorDepth(descriptorDepth, t); err != nil {
+	if p.payload.at != nil {
+		p.full.at = withEncodeHead(t, head, p.payload.at)
+	}
+}
+
+func withEncodeHead[T any](t reflect.Type, head []byte, payload func(*encodeState, T) error) func(*encodeState, T) error {
+	if len(head) == 1 {
+		tag := head[0]
+		return func(e *encodeState, v T) error {
+			e.buf = append(e.buf, tag)
+			return payload(e, v)
+		}
+	}
+	return func(e *encodeState, v T) error {
+		if err := e.checkDescriptorDepth(len(head)-1, t); err != nil {
 			return err
 		}
 		e.buf = append(e.buf, head...)
@@ -347,245 +360,224 @@ func buildOrdinaryEncodePlan(p *encodePlan, t reflect.Type) {
 	}
 }
 
-// fusedScalarFull returns a single-closure full-value encoder for scalar
-// types, avoiding the head-append plus payload-call pair on the hottest
-// paths (map values, map keys, any elements).
-func fusedScalarFull(t reflect.Type) encodeFunc {
-	if t == durationType {
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = append(e.buf, typeDuration)
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
+func scalarValue[T any](v reflect.Value) T {
+	if v.CanAddr() {
+		return *(*T)(v.Addr().UnsafePointer())
+	}
+	return v.Interface().(T) //nolint:errcheck // Only used for exact time.Time and uuid.UUID plans.
+}
+
+func (p *encodePlan) buildScalarPayload(t reflect.Type) {
+	switch t {
+	case bytesKeyType:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = appendBytes(e.buf, v.Field(0).String())
 			return nil
 		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = appendBytes(e.buf, (*BytesKey)(ptr).data)
+			return nil
+		}
+		return
+	case timeType:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = appendTimestamp(e.buf, scalarValue[time.Time](v))
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = appendTimestamp(e.buf, *(*time.Time)(ptr))
+			return nil
+		}
+		return
+	case uuidType:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			u := scalarValue[uuid.UUID](v)
+			e.buf = append(e.buf, u[:]...)
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = append(e.buf, (*uuid.UUID)(ptr)[:]...)
+			return nil
+		}
+		return
 	}
+
 	switch t.Kind() {
 	case reflect.Bool:
-		return func(e *encodeState, v reflect.Value) error {
-			if v.Bool() {
-				e.buf = append(e.buf, typeBool, 1)
-			} else {
-				e.buf = append(e.buf, typeBool, 0)
-			}
-			return nil
-		}
+		p.payload.value = func(e *encodeState, v reflect.Value) error { e.buf = appendBool(e.buf, v.Bool()); return nil }
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error { e.buf = appendBool(e.buf, *(*bool)(ptr)); return nil }
 	case reflect.Uint8:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = append(e.buf, typeUint8, byte(v.Uint()))
+		p.payload.value = func(e *encodeState, v reflect.Value) error { e.buf = append(e.buf, byte(v.Uint())); return nil }
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error { e.buf = append(e.buf, *(*byte)(ptr)); return nil }
+	case reflect.Uint16:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint16(e.buf, uint16(v.Uint()))
 			return nil
 		}
-	case reflect.Uint16:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint16(append(e.buf, typeUint16), uint16(v.Uint()))
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint16(e.buf, *(*uint16)(ptr))
 			return nil
 		}
 	case reflect.Uint32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(append(e.buf, typeUint32), uint32(v.Uint()))
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, uint32(v.Uint()))
 			return nil
 		}
-	case reflect.Uint64, reflect.Uint:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(append(e.buf, typeUint64), v.Uint())
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, *(*uint32)(ptr))
+			return nil
+		}
+	case reflect.Uint64:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, v.Uint())
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, *(*uint64)(ptr))
+			return nil
+		}
+	case reflect.Uint:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, v.Uint())
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(*(*uint)(ptr)))
 			return nil
 		}
 	case reflect.Int8:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = append(e.buf, typeInt8, byte(v.Int()))
+		p.payload.value = func(e *encodeState, v reflect.Value) error { e.buf = append(e.buf, byte(v.Int())); return nil }
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error { e.buf = append(e.buf, *(*byte)(ptr)); return nil }
+	case reflect.Int16:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint16(e.buf, uint16(v.Int()))
 			return nil
 		}
-	case reflect.Int16:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint16(append(e.buf, typeInt16), uint16(v.Int()))
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint16(e.buf, *(*uint16)(ptr))
 			return nil
 		}
 	case reflect.Int32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(append(e.buf, typeInt32), uint32(v.Int()))
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, uint32(v.Int()))
 			return nil
 		}
-	case reflect.Int64, reflect.Int:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(append(e.buf, typeInt64), uint64(v.Int()))
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, *(*uint32)(ptr))
+			return nil
+		}
+	case reflect.Int64:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, *(*uint64)(ptr))
+			return nil
+		}
+	case reflect.Int:
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(*(*int)(ptr)))
 			return nil
 		}
 	case reflect.Float32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(append(e.buf, typeFloat32), canonicalFloat32(float32(v.Float())))
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, canonicalFloat32(float32(v.Float())))
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint32(e.buf, canonicalFloat32(*(*float32)(ptr)))
 			return nil
 		}
 	case reflect.Float64:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(append(e.buf, typeFloat64), canonicalFloat64(v.Float()))
+		p.payload.value = func(e *encodeState, v reflect.Value) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, canonicalFloat64(v.Float()))
+			return nil
+		}
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = binary.LittleEndian.AppendUint64(e.buf, canonicalFloat64(*(*float64)(ptr)))
+			return nil
+		}
+	case reflect.Slice:
+		if t.Elem().Kind() != reflect.Uint8 {
+			return
+		}
+		p.payload.value = func(e *encodeState, v reflect.Value) error { e.buf = appendBytes(e.buf, v.Bytes()); return nil }
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error {
+			e.buf = appendBytes(e.buf, *(*[]byte)(ptr))
 			return nil
 		}
 	case reflect.String:
-		return func(e *encodeState, v reflect.Value) error {
-			s := v.String()
-			if !utf8.ValidString(s) {
-				return encodeErrorf("sef: string is not well-formed UTF-8")
-			}
-			e.buf = appendVLQ(append(e.buf, typeString), uint64(len(s)))
-			e.buf = append(e.buf, s...)
-			return nil
-		}
+		p.payload.value = func(e *encodeState, v reflect.Value) error { return e.encodeString(v.String()) }
+		p.payload.at = func(e *encodeState, ptr unsafe.Pointer) error { return e.encodeString(*(*string)(ptr)) }
 	default:
-		return nil
+		return
 	}
 }
 
-func buildEncodePayload(t reflect.Type) (encodeFunc, error) {
-	switch t {
-	case timeType:
-		return func(e *encodeState, v reflect.Value) error {
-			var timestamp time.Time
-			if v.CanAddr() {
-				timestamp = *(*time.Time)(v.Addr().UnsafePointer())
-			} else {
-				timestamp = v.Interface().(time.Time) //nolint:errcheck // The plan is built only for the exact time.Time type.
-			}
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(timestamp.Unix()))
-			e.buf = binary.LittleEndian.AppendUint32(e.buf, uint32(timestamp.Nanosecond()))
-			return nil
-		}, nil
-	case durationType:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
-			return nil
-		}, nil
-	case uuidType:
-		return func(e *encodeState, v reflect.Value) error {
-			var u uuid.UUID
-			if v.CanAddr() {
-				u = *(*uuid.UUID)(v.Addr().UnsafePointer())
-			} else {
-				u = v.Interface().(uuid.UUID) //nolint:errcheck // The plan is built only for the exact uuid.UUID type.
-			}
-			e.buf = append(e.buf, u[:]...)
-			return nil
-		}, nil
+func encodeStringValue(e *encodeState, v reflect.Value) error {
+	value := v.String()
+	if !utf8.ValidString(value) {
+		return encodeErrorf("sef: string is not well-formed UTF-8")
 	}
+	e.buf = appendBytes(append(e.buf, typeString), value)
+	return nil
+}
+
+func (e *encodeState) encodeString(value string) error {
+	if !utf8.ValidString(value) {
+		return encodeErrorf("sef: string is not well-formed UTF-8")
+	}
+	e.buf = appendBytes(e.buf, value)
+	return nil
+}
+
+func (planner *Planner) buildContainerPayload(t reflect.Type) (encodeFunc, encodePointerFunc, error) {
 	switch t.Kind() {
-	case reflect.Bool:
-		return func(e *encodeState, v reflect.Value) error {
-			if v.Bool() {
-				e.buf = append(e.buf, 1)
-			} else {
-				e.buf = append(e.buf, 0)
-			}
-			return nil
-		}, nil
-	case reflect.Uint8:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = append(e.buf, byte(v.Uint()))
-			return nil
-		}, nil
-	case reflect.Uint16:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint16(e.buf, uint16(v.Uint()))
-			return nil
-		}, nil
-	case reflect.Uint32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(e.buf, uint32(v.Uint()))
-			return nil
-		}, nil
-	case reflect.Uint64, reflect.Uint:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, v.Uint())
-			return nil
-		}, nil
-	case reflect.Int8:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = append(e.buf, byte(v.Int()))
-			return nil
-		}, nil
-	case reflect.Int16:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint16(e.buf, uint16(v.Int()))
-			return nil
-		}, nil
-	case reflect.Int32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(e.buf, uint32(v.Int()))
-			return nil
-		}, nil
-	case reflect.Int64, reflect.Int:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, uint64(v.Int()))
-			return nil
-		}, nil
-	case reflect.Float32:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint32(e.buf, canonicalFloat32(float32(v.Float())))
-			return nil
-		}, nil
-	case reflect.Float64:
-		return func(e *encodeState, v reflect.Value) error {
-			e.buf = binary.LittleEndian.AppendUint64(e.buf, canonicalFloat64(v.Float()))
-			return nil
-		}, nil
-	case reflect.String:
-		return func(e *encodeState, v reflect.Value) error {
-			s := v.String()
-			if !utf8.ValidString(s) {
-				return encodeErrorf("sef: string is not well-formed UTF-8")
-			}
-			e.buf = appendVLQ(e.buf, uint64(len(s)))
-			e.buf = append(e.buf, s...)
-			return nil
-		}, nil
+	case reflect.Struct:
+		return planner.buildStructPayload(t)
 	case reflect.Pointer:
-		inner := encodePlanLocked(t.Elem())
+		encode := planner.buildOptionPayload(t)
 		return func(e *encodeState, v reflect.Value) error {
-			if err := e.enter(); err != nil {
-				return err
-			}
-			if v.IsNil() {
-				e.buf = append(e.buf, 0)
-				e.depth--
-				return nil
-			}
-			e.buf = append(e.buf, 1)
-			if err := e.beginVisit(v); err != nil {
-				return err
-			}
-			if err := inner.payload(e, v.Elem()); err != nil {
-				return err
-			}
-			e.endVisit(v)
-			e.depth--
-			return nil
-		}, nil
+				return encode(e, v.UnsafePointer())
+			}, func(e *encodeState, ptr unsafe.Pointer) error {
+				return encode(e, *(*unsafe.Pointer)(ptr))
+			}, nil
 	case reflect.Slice:
+		if t.Elem().Kind() == reflect.String {
+			return leafSlicePayload(encodeStrings)
+		}
+		if t.Elem().Kind() == reflect.Slice && t.Elem().Elem().Kind() == reflect.Uint8 {
+			return leafSlicePayload(encodeByteSlices)
+		}
+		return planner.buildSlicePayload(t), buildSlicePayloadAt(t), nil
+	case reflect.Array:
 		if t.Elem().Kind() == reflect.Uint8 {
-			return func(e *encodeState, v reflect.Value) error {
-				b := v.Bytes()
-				e.buf = appendVLQ(e.buf, uint64(len(b)))
-				e.buf = append(e.buf, b...)
+			n := t.Len()
+			return planner.buildFixedArrayPayload(t), func(e *encodeState, ptr unsafe.Pointer) error {
+				e.buf = appendBytes(e.buf, unsafe.Slice((*byte)(ptr), n))
 				return nil
 			}, nil
 		}
-		return buildSlicePayload(t), nil
-	case reflect.Array:
-		return buildFixedArrayPayload(t), nil
+		return planner.buildFixedArrayPayload(t), nil, nil
 	case reflect.Map:
-		return buildMapPayload(t)
-	case reflect.Struct:
-		return buildStructPayload(t)
+		payload, err := planner.buildMapPayload(t)
+		return payload, nil, err
 	default:
-		return nil, encodeErrorf("sef: unsupported type %s", t)
+		return nil, nil, encodeErrorf("sef: unsupported type %s", t)
 	}
 }
 
-// bulkCopyable reports whether a slice of this element type can be copied to
-// the wire byte-for-byte: fixed-width integers (including time.Duration,
-// whose payload is its int64 memory representation) on a little-endian host.
-// Floats are excluded because encoding must canonicalize −0 and NaN, bool
-// because its in-memory representation is not specified.
+// bulkCopyable permits little-endian fixed-width integers, including durations, but not noncanonical floats or implementation-defined bools.
 func bulkCopyable(elem reflect.Type) bool {
 	if !nativeLittleEndian {
 		return false
 	}
+
 	switch elem.Kind() {
 	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -597,7 +589,100 @@ func bulkCopyable(elem reflect.Type) bool {
 	}
 }
 
-func buildSlicePayload(t reflect.Type) encodeFunc {
+// Strings and byte slices need depth checks but cannot form cycles.
+func encodeStrings(e *encodeState, values []string) error {
+	if err := e.enter(); err != nil {
+		return err
+	}
+
+	e.buf = appendVLQ(e.buf, uint64(len(values)))
+	for _, value := range values {
+		if err := e.encodeString(value); err != nil {
+			return err
+		}
+	}
+
+	e.depth--
+	return nil
+}
+
+func encodeByteSlices(e *encodeState, values [][]byte) error {
+	if err := e.enter(); err != nil {
+		return err
+	}
+
+	e.buf = appendVLQ(e.buf, uint64(len(values)))
+	for _, value := range values {
+		e.buf = appendBytes(e.buf, value)
+	}
+
+	e.depth--
+	return nil
+}
+
+func leafSlicePayload[T any](encode func(*encodeState, []T) error) (encodeFunc, encodePointerFunc, error) {
+	return func(e *encodeState, v reflect.Value) error {
+			return encode(e, unsafe.Slice((*T)(v.UnsafePointer()), v.Len()))
+		}, func(e *encodeState, ptr unsafe.Pointer) error {
+			return encode(e, *(*[]T)(ptr))
+		}, nil
+}
+
+func buildSlicePayloadAt(t reflect.Type) encodePointerFunc {
+	if !bulkCopyable(t.Elem()) {
+		return nil
+	}
+
+	size := int(t.Elem().Size())
+	return func(e *encodeState, p unsafe.Pointer) error {
+		if err := e.enter(); err != nil {
+			return err
+		}
+
+		// Read the slice header only; its length counts elements, not bytes.
+		header := *(*[]byte)(p)
+		e.buf = appendVLQ(e.buf, uint64(len(header)))
+		e.buf = append(e.buf, unsafe.Slice(unsafe.SliceData(header), len(header)*size)...)
+		e.depth--
+		return nil
+	}
+}
+
+func (planner *Planner) buildOptionPayload(t reflect.Type) encodePointerFunc {
+	elem := t.Elem()
+	inner := planner.encodePlanLocked(elem)
+
+	return func(e *encodeState, ptr unsafe.Pointer) error {
+		if err := e.enter(); err != nil {
+			return err
+		}
+		if ptr == nil {
+			e.buf = append(e.buf, 0)
+			e.depth--
+			return nil
+		}
+
+		e.buf = append(e.buf, 1)
+		key := visitKey{pointer: ptr, typ: t}
+		if err := e.beginVisitKey(key); err != nil {
+			return err
+		}
+
+		if inner.payload.at != nil {
+			if err := inner.payload.at(e, ptr); err != nil {
+				return err
+			}
+		} else if err := inner.payload.value(e, reflect.NewAt(elem, ptr).Elem()); err != nil {
+			return err
+		}
+
+		e.endVisitKey(key)
+		e.depth--
+		return nil
+	}
+}
+
+func (planner *Planner) buildSlicePayload(t reflect.Type) encodeFunc {
 	elementType := t.Elem()
 	if bulkCopyable(elementType) {
 		size := int(elementType.Size())
@@ -605,6 +690,7 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 			if err := e.enter(); err != nil {
 				return err
 			}
+
 			n := v.Len()
 			e.buf = appendVLQ(e.buf, uint64(n))
 			if n > 0 {
@@ -614,15 +700,14 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 			return nil
 		}
 	}
-	// Scalar kinds that bulk copy cannot serve (floats canonicalize, strings
-	// carry a length prefix) still walk the slice memory directly instead of
-	// paying a reflect.Value and closure call per element.
+
 	switch elementType.Kind() {
 	case reflect.Float32:
 		return func(e *encodeState, v reflect.Value) error {
 			if err := e.enter(); err != nil {
 				return err
 			}
+
 			n := v.Len()
 			e.buf = appendVLQ(e.buf, uint64(n))
 			for _, f := range unsafe.Slice((*float32)(v.UnsafePointer()), n) {
@@ -636,6 +721,7 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 			if err := e.enter(); err != nil {
 				return err
 			}
+
 			n := v.Len()
 			e.buf = appendVLQ(e.buf, uint64(n))
 			for _, f := range unsafe.Slice((*float64)(v.UnsafePointer()), n) {
@@ -644,48 +730,33 @@ func buildSlicePayload(t reflect.Type) encodeFunc {
 			e.depth--
 			return nil
 		}
-	case reflect.String:
-		return func(e *encodeState, v reflect.Value) error {
-			if err := e.enter(); err != nil {
-				return err
-			}
-			n := v.Len()
-			e.buf = appendVLQ(e.buf, uint64(n))
-			for _, s := range unsafe.Slice((*string)(v.UnsafePointer()), n) {
-				if !utf8.ValidString(s) {
-					return encodeErrorf("sef: string is not well-formed UTF-8")
-				}
-				e.buf = appendVLQ(e.buf, uint64(len(s)))
-				e.buf = append(e.buf, s...)
-			}
-			e.depth--
-			return nil
-		}
 	default:
-		// Fall through to the generic element encoder.
 	}
-	elem := encodePlanLocked(elementType)
+
+	elem := planner.encodePlanLocked(elementType)
 	return func(e *encodeState, v reflect.Value) error {
 		if err := e.enter(); err != nil {
 			return err
 		}
+
 		n := v.Len()
 		e.buf = appendVLQ(e.buf, uint64(n))
 		if err := e.beginVisit(v); err != nil {
 			return err
 		}
 		for i := range n {
-			if err := elem.payload(e, v.Index(i)); err != nil {
+			if err := elem.payload.value(e, v.Index(i)); err != nil {
 				return err
 			}
 		}
+
 		e.endVisit(v)
 		e.depth--
 		return nil
 	}
 }
 
-func buildFixedArrayPayload(t reflect.Type) encodeFunc {
+func (planner *Planner) buildFixedArrayPayload(t reflect.Type) encodeFunc {
 	n := t.Len()
 	if t.Elem().Kind() == reflect.Uint8 {
 		return func(e *encodeState, v reflect.Value) error {
@@ -696,43 +767,42 @@ func buildFixedArrayPayload(t reflect.Type) encodeFunc {
 			return nil
 		}
 	}
-	elem := encodePlanLocked(t.Elem())
+
+	elem := planner.encodePlanLocked(t.Elem())
 	return func(e *encodeState, v reflect.Value) error {
 		if err := e.enter(); err != nil {
 			return err
 		}
+
 		e.buf = appendVLQ(e.buf, uint64(n))
 		for i := range n {
-			if err := elem.payload(e, v.Index(i)); err != nil {
+			if err := elem.payload.value(e, v.Index(i)); err != nil {
 				return err
 			}
 		}
+
 		e.depth--
 		return nil
 	}
 }
 
-// A mapPair locates one encoded key-value pair in a scratch buffer.
-// sortPrefix holds the first 8 encoded key bytes, big-endian, so most
-// ordering comparisons are one integer compare. Zero padding cannot
-// misorder: VLQ prefix-freeness means two distinct keys always differ
-// within their common length.
+// mapPair uses a zero-padded big-endian sort prefix because distinct VLQ-prefixed keys differ within their common length.
 type mapPair struct {
-	sortPrefix                 uint64
-	keyStart, keyEnd, valueEnd int
+	sortPrefix uint64
+	key        struct{ start, end int }
+	value      struct{ end int }
 }
 
 func comparePairs(scratch []byte, a, b mapPair) int {
 	if a.sortPrefix != b.sortPrefix {
 		return cmp.Compare(a.sortPrefix, b.sortPrefix)
 	}
-	return bytes.Compare(scratch[a.keyStart:a.keyEnd], scratch[b.keyStart:b.keyEnd])
+	return bytes.Compare(scratch[a.key.start:a.key.end], scratch[b.key.start:b.key.end])
 }
 
 func sortPairs(scratch []byte, pairs []mapPair) {
 	if len(pairs) <= 12 {
-		// Insertion sort beats the generic sort's setup cost for the small
-		// maps that dominate struct fields.
+		// Insertion sort avoids generic sort overhead on small maps.
 		for i := 1; i < len(pairs); i++ {
 			for j := i; j > 0 && comparePairs(scratch, pairs[j-1], pairs[j]) > 0; j-- {
 				pairs[j-1], pairs[j] = pairs[j], pairs[j-1]
@@ -747,6 +817,7 @@ func pairSortPrefix(encoded []byte) uint64 {
 	if len(encoded) >= 8 {
 		return binary.BigEndian.Uint64(encoded)
 	}
+
 	var prefix uint64
 	for i, b := range encoded {
 		prefix |= uint64(b) << (56 - 8*i)
@@ -754,36 +825,41 @@ func pairSortPrefix(encoded []byte) uint64 {
 	return prefix
 }
 
-func buildMapPayload(t reflect.Type) (encodeFunc, error) {
+func (planner *Planner) buildMapPayload(t reflect.Type) (encodeFunc, error) {
 	keyType := t.Key()
 	if err := validMapKeyType(keyType); err != nil {
 		return nil, err
 	}
-	keyPlan := encodePlanLocked(keyType)
-	valuePlan := encodePlanLocked(t.Elem())
+
+	keyPlan := planner.encodePlanLocked(keyType)
+	valuePlan := planner.encodePlanLocked(t.Elem())
 	elementType := t.Elem()
 	stringKeys := keyType.Kind() == reflect.String
+
 	return func(e *encodeState, v reflect.Value) error {
 		if err := e.enter(); err != nil {
 			return err
 		}
+
 		n := v.Len()
 		e.buf = appendVLQ(e.buf, uint64(n))
 		if n == 0 {
 			e.depth--
 			return nil
 		}
-		// Encode pairs into a scratch state, then emit them sorted by their
-		// complete encoded key bytes (RFC §4.9.2). SetIterKey/SetIterValue
-		// reuse one pair of temporaries across all entries.
+
+		// RFC §4.9.2 orders entries by complete encoded key bytes.
 		if err := e.beginVisit(v); err != nil {
 			return err
 		}
+
 		scratch := getEncodeState()
 		defer putEncodeState(scratch)
+		scratch.planner = e.planner
 		scratch.depth = e.depth
 		scratch.maxDepth = e.maxDepth
 		scratch.visiting = e.visiting
+
 		key := reflect.New(keyType).Elem()
 		value := reflect.New(elementType).Elem()
 		pairs := scratch.pairs[:0]
@@ -793,37 +869,41 @@ func buildMapPayload(t reflect.Type) (encodeFunc, error) {
 			value.SetIterValue(iterator)
 			keyStart := len(scratch.buf)
 			if stringKeys {
-				s := key.String()
-				if !utf8.ValidString(s) {
-					return encodeErrorf("sef: string is not well-formed UTF-8")
+				if err := encodeStringValue(scratch, key); err != nil {
+					return err
 				}
-				scratch.buf = append(scratch.buf, typeString)
-				scratch.buf = appendVLQ(scratch.buf, uint64(len(s)))
-				scratch.buf = append(scratch.buf, s...)
 			} else {
-				if err := keyPlan.full(scratch, key); err != nil {
+				if err := keyPlan.full.value(scratch, key); err != nil {
 					return err
 				}
 				if !scalarKeyType(scratch.buf[keyStart]) {
 					return encodeErrorf("sef: %s is not a valid map key type", key.Elem().Type())
 				}
 			}
+
 			keyEnd := len(scratch.buf)
-			if err := valuePlan.full(scratch, value); err != nil {
+			if err := valuePlan.full.value(scratch, value); err != nil {
 				return err
 			}
-			pairs = append(pairs, mapPair{pairSortPrefix(scratch.buf[keyStart:keyEnd]), keyStart, keyEnd, len(scratch.buf)})
+			pairs = append(pairs, mapPair{
+				sortPrefix: pairSortPrefix(scratch.buf[keyStart:keyEnd]),
+				key:        struct{ start, end int }{start: keyStart, end: keyEnd},
+				value:      struct{ end int }{end: len(scratch.buf)},
+			})
 		}
+
 		scratch.pairs = pairs
 		sortPairs(scratch.buf, pairs)
 		for i := 1; i < len(pairs); i++ {
-			if bytes.Equal(scratch.buf[pairs[i-1].keyStart:pairs[i-1].keyEnd], scratch.buf[pairs[i].keyStart:pairs[i].keyEnd]) {
+			if bytes.Equal(scratch.buf[pairs[i-1].key.start:pairs[i-1].key.end], scratch.buf[pairs[i].key.start:pairs[i].key.end]) {
 				return encodeErrorf("sef: duplicate map key after canonical encoding")
 			}
 		}
+
 		for _, pair := range pairs {
-			e.buf = append(e.buf, scratch.buf[pair.keyStart:pair.valueEnd]...)
+			e.buf = append(e.buf, scratch.buf[pair.key.start:pair.value.end]...)
 		}
+
 		e.endVisit(v)
 		e.depth--
 		return nil
@@ -831,17 +911,15 @@ func buildMapPayload(t reflect.Type) (encodeFunc, error) {
 }
 
 type encodeField struct {
-	// prefix is the field's complete encoded key, with the field type's head
-	// (type byte + descriptor) fused in when it is static; fn is then the
-	// payload encoder. Headless field types (any, Raw) keep the bare key and
-	// a full-value fn.
+	// prefix includes the static head when present, so fn writes only the payload in that case.
 	prefix []byte
 	fn     encodeFunc
+	at     encodePointerFunc
+
+	offset uintptr
 	steps  []structFieldStep
 }
 
-// endVisits pairs the visits recorded for the embedded pointers on the
-// field's path within the embedder struct type.
 func (f *encodeField) endVisits(e *encodeState, v reflect.Value, embedder reflect.Type) {
 	for _, step := range f.steps {
 		v = v.Field(step.index)
@@ -852,50 +930,84 @@ func (f *encodeField) endVisits(e *encodeState, v reflect.Value, embedder reflec
 	}
 }
 
-func buildStructPayload(t reflect.Type) (encodeFunc, error) {
+func (planner *Planner) buildStructPayload(t reflect.Type) (encodeFunc, encodePointerFunc, error) {
 	fields, err := structFields(t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+
 	encodeFields := make([]encodeField, len(fields))
-	// descriptorDepth is the deepest fused field head. Every field is always
-	// written, so one check per struct matches the decoder's per-field check.
+	// Every field is written, so checking the deepest fused head once covers the whole struct.
 	descriptorDepth := 0
 	for i, field := range fields {
 		fieldType := field.steps[len(field.steps)-1].typ
-		fieldPlan := encodePlanLocked(fieldType)
+		fieldPlan := planner.encodePlanLocked(fieldType)
 		if fieldPlan.err != nil {
-			return nil, fieldPlan.err
+			return nil, nil, fieldPlan.err
 		}
-		head, fn := fieldPlan.head, fieldPlan.payload
+
+		at := fieldPlan.payload.at
+		head, fn := fieldPlan.head, fieldPlan.payload.value
 		switch {
-		case fieldPlan.payload == nil:
-			// In-progress plan: this field type recursively contains t. Its
-			// kind guarantees a static head (interface and Raw plans never
-			// recurse), so fuse the descriptor and defer the function read
-			// to encode time, when the build has completed.
-			if head, err = descriptorFor(fieldType); err != nil {
-				return nil, err
+		case fieldPlan.payload.value == nil:
+			// Recursive plans have static heads but their functions are not ready until encoding.
+			if head, err = planner.descriptorForOrdinary(fieldType); err != nil {
+				return nil, nil, err
 			}
-			fn = func(e *encodeState, v reflect.Value) error { return fieldPlan.payload(e, v) }
+			fn = func(e *encodeState, v reflect.Value) error { return fieldPlan.payload.value(e, v) }
 		case head == nil:
-			encodeFields[i] = encodeField{prefix: field.key, fn: fieldPlan.full, steps: field.steps}
-			continue
+			fn, at = fieldPlan.full.value, fieldPlan.full.at
 		}
-		descriptorDepth = max(descriptorDepth, len(head)-1)
-		encodeFields[i] = encodeField{prefix: append(append([]byte(nil), field.key...), head...), fn: fn, steps: field.steps}
+
+		prefix := field.key
+		if head != nil {
+			descriptorDepth = max(descriptorDepth, len(head)-1)
+			prefix = append(slices.Clone(field.key), head...)
+		}
+		if at == nil {
+			at = func(e *encodeState, ptr unsafe.Pointer) error { return fn(e, reflect.NewAt(fieldType, ptr).Elem()) }
+		}
+
+		offset := uintptr(0)
+		for _, step := range field.steps {
+			if step.pointer {
+				at = nil
+				break
+			}
+			offset += step.offset
+		}
+		encodeFields[i] = encodeField{
+			at:     at,
+			offset: offset,
+			prefix: prefix,
+			fn:     fn,
+			steps:  field.steps,
+		}
 	}
+
 	countVLQ := appendVLQ(nil, uint64(len(encodeFields)))
-	return func(e *encodeState, v reflect.Value) error {
+	run := func(e *encodeState, v reflect.Value, base unsafe.Pointer) error {
 		if err := e.checkDescriptorDepth(descriptorDepth, t); err != nil {
 			return err
 		}
 		if err := e.enter(); err != nil {
 			return err
 		}
+
 		e.buf = append(e.buf, countVLQ...)
 		for i := range encodeFields {
 			field := &encodeFields[i]
+			if base != nil && field.at != nil {
+				e.buf = append(e.buf, field.prefix...)
+				if err := field.at(e, unsafe.Add(base, field.offset)); err != nil {
+					return err
+				}
+				continue
+			}
+
+			if !v.IsValid() {
+				v = reflect.NewAt(t, base).Elem()
+			}
 			value := v
 			for _, step := range field.steps {
 				value = value.Field(step.index)
@@ -903,18 +1015,14 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 					if value.IsNil() {
 						return encodeErrorf("sef: cannot encode nil embedded pointer %s", step.typ)
 					}
-					// Embedded pointers bypass the option plan's cycle
-					// tracking, so they join it here, keyed by t: the same
-					// referent flattened into another struct may encode a
-					// different, finite set of its fields.
-					if e.depth > defaultMaxDepth {
-						if err := e.recordVisit(visitKey{pointer: value.UnsafePointer(), typ: step.typ, embedder: t}); err != nil {
-							return err
-						}
+					// Embedded pointers bypass the option plan and need separate cycle tracking.
+					if err := e.beginVisitKey(visitKey{pointer: value.UnsafePointer(), typ: step.typ, embedder: t}); err != nil {
+						return err
 					}
 					value = value.Elem()
 				}
 			}
+
 			e.buf = append(e.buf, field.prefix...)
 			if err := field.fn(e, value); err != nil {
 				return err
@@ -923,9 +1031,17 @@ func buildStructPayload(t reflect.Type) (encodeFunc, error) {
 				field.endVisits(e, v, t)
 			}
 		}
+
 		e.depth--
 		return nil
-	}, nil
+	}
+
+	return func(e *encodeState, v reflect.Value) error {
+		if v.CanAddr() {
+			return run(e, v, v.Addr().UnsafePointer())
+		}
+		return run(e, v, nil)
+	}, func(e *encodeState, base unsafe.Pointer) error { return run(e, reflect.Value{}, base) }, nil
 }
 
 type structFieldStep struct {
@@ -965,6 +1081,7 @@ func structFields(t reflect.Type) ([]structField, error) {
 	if rootName == "" {
 		rootName = t.String()
 	}
+
 	levels := []structFieldLevel{{typ: t, path: []string{rootName}, visited: []reflect.Type{t}}}
 	var candidates []structField
 	for levelIndex := 0; levelIndex < len(levels); levelIndex++ {
@@ -1005,6 +1122,7 @@ func structFields(t reflect.Type) ([]structField, error) {
 					keyKind = kind
 				}
 			}
+
 			fieldPath := append(slices.Clone(level.path), field.Name)
 			fieldType := field.Type
 			embeddedType := fieldType
@@ -1030,12 +1148,14 @@ func structFields(t reflect.Type) ([]structField, error) {
 				})
 				continue
 			}
+
 			if field.PkgPath != "" {
 				continue
 			}
 			if level.unexported {
 				return nil, encodeErrorf("sef: cannot promote Go field %s through an unexported anonymous struct", strings.Join(fieldPath, "."))
 			}
+
 			steps := append(slices.Clone(level.steps), step)
 			display := strconv.Quote(name)
 			var key []byte
@@ -1063,6 +1183,7 @@ func structFields(t reflect.Type) ([]structField, error) {
 	}
 
 	slices.SortStableFunc(candidates, func(a, b structField) int { return bytes.Compare(a.key, b.key) })
+
 	return selectStructFields(t, candidates)
 }
 
@@ -1073,6 +1194,7 @@ func selectStructFields(t reflect.Type, candidates []structField) ([]structField
 		for end < len(candidates) && bytes.Equal(candidates[start].key, candidates[end].key) {
 			end++
 		}
+
 		minimumDepth := len(candidates[start].steps) - 1
 		for i := start + 1; i < end; i++ {
 			minimumDepth = min(minimumDepth, len(candidates[i].steps)-1)
@@ -1083,6 +1205,7 @@ func selectStructFields(t reflect.Type, candidates []structField) ([]structField
 				shallowest = append(shallowest, candidate)
 			}
 		}
+
 		if len(shallowest) == 1 {
 			fields = append(fields, shallowest[0])
 			start = end
@@ -1091,6 +1214,7 @@ func selectStructFields(t reflect.Type, candidates []structField) ([]structField
 		if minimumDepth == 0 {
 			return nil, encodeErrorf("sef: struct %s has duplicate key %s", t, shallowest[1].display)
 		}
+
 		var tagged *structField
 		for i := range shallowest {
 			if !shallowest[i].tagged {
@@ -1107,6 +1231,7 @@ func selectStructFields(t reflect.Type, candidates []structField) ([]structField
 		fields = append(fields, *tagged)
 		start = end
 	}
+
 	return fields, nil
 }
 
@@ -1114,6 +1239,7 @@ func integerStructKey(name, kind string) ([]byte, error) {
 	if name == "" {
 		return nil, errors.New("key= requires a non-empty decimal integer name")
 	}
+
 	var typeByte byte
 	var bits int
 	signed := false
@@ -1137,6 +1263,7 @@ func integerStructKey(name, kind string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown integer key kind %q", kind)
 	}
+
 	var value uint64
 	var err error
 	if signed {
@@ -1149,6 +1276,7 @@ func integerStructKey(name, kind string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid %s key %q: %w", kind, name, err)
 	}
+
 	key := []byte{typeByte}
 	switch bits {
 	case 8:
@@ -1160,5 +1288,6 @@ func integerStructKey(name, kind string) ([]byte, error) {
 	case 64:
 		key = binary.LittleEndian.AppendUint64(key, value)
 	}
+
 	return key, nil
 }

@@ -5,15 +5,36 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 	"unicode/utf8"
 )
 
 type decodeState struct {
-	data          []byte
-	offset        int
+	data   []byte
+	offset int
+
 	depth         int
 	totalElements int
-	options       UnmarshalOptions
+
+	options UnmarshalOptions
+}
+
+var decodeStatePool = sync.Pool{New: func() any { return new(decodeState) }}
+
+func getDecodeState(data []byte, options UnmarshalOptions) *decodeState {
+	d, ok := decodeStatePool.Get().(*decodeState)
+	if !ok {
+		panic("sef: decode state pool contains an unexpected type")
+	}
+
+	d.data = data
+	d.options = options
+	return d
+}
+
+func putDecodeState(d *decodeState) {
+	*d = decodeState{}
+	decodeStatePool.Put(d)
 }
 
 func (d *decodeState) errorf(format string, args ...any) error {
@@ -31,6 +52,7 @@ func (d *decodeState) readByte() (byte, error) {
 	if d.offset >= len(d.data) {
 		return 0, d.errorf("truncated")
 	}
+
 	b := d.data[d.offset]
 	d.offset++
 	return b, nil
@@ -44,10 +66,19 @@ func (d *decodeState) validateMessage() error {
 	if err := d.skipValue(); err != nil {
 		return err
 	}
+	return d.finishValue()
+}
+
+func (d *decodeState) finishValue() error {
 	if d.offset != len(d.data) {
-		return d.errorf("%d trailing bytes after value", len(d.data)-d.offset)
+		return d.trailingBytesError()
 	}
 	return nil
+}
+
+// Keep error formatting out of finishValue so the scalar path can inline the check.
+func (d *decodeState) trailingBytesError() error {
+	return d.errorf("%d trailing bytes after value", len(d.data)-d.offset)
 }
 
 func (d *decodeState) enter() error {
@@ -58,10 +89,16 @@ func (d *decodeState) enter() error {
 	return nil
 }
 
-// readLength reads a VLQ and bounds it against a limit (element count or byte
-// length, per RFC §10.2).
+// readLength applies the element or byte limit to a VLQ (RFC §10.2).
 func (d *decodeState) readLength(limit int, what string) (int, error) {
-	n, err := d.readVLQ()
+	if n, ok := d.readVLQByte(); ok {
+		if n <= uint64(limit) {
+			return int(n), nil
+		}
+		return d.checkLength(n, limit, what)
+	}
+
+	n, err := d.readVLQMulti()
 	if err != nil {
 		return 0, err
 	}
@@ -86,9 +123,7 @@ func (d *decodeState) chargeElements(count int) error {
 	return nil
 }
 
-// readDescriptor consumes one complete type descriptor (RFC §5) and returns
-// its bytes. A full self-describing value starts with exactly one descriptor
-// followed by its payload, so this also parses value heads.
+// readDescriptor also parses value heads because each starts with exactly one descriptor (RFC §5).
 func (d *decodeState) readDescriptor() ([]byte, error) {
 	start := d.offset
 	if err := d.parseDescriptor(0); err != nil {
@@ -101,6 +136,7 @@ func (d *decodeState) parseDescriptor(depth int) error {
 	if depth > d.options.MaxDepth {
 		return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
 	}
+
 	b, err := d.readByte()
 	if err != nil {
 		return err
@@ -129,8 +165,7 @@ func (d *decodeState) parseDescriptor(depth int) error {
 	}
 }
 
-// skipValue consumes one complete self-describing value, fully validating it
-// (RFC §8a). It is the engine behind Validate, unknown-key skipping, and Raw.
+// skipValue fully validates even discarded values (RFC §8a).
 func (d *decodeState) skipValue() error {
 	descriptor, err := d.readDescriptor()
 	if err != nil {
@@ -142,10 +177,7 @@ func (d *decodeState) skipValue() error {
 	return d.skipPayload(descriptor)
 }
 
-// skipPayload consumes and validates one payload of the type described by
-// the descriptor argument. Payloads under a descriptor contain no descriptor
-// bytes at any depth (RFC §5.1); descriptor bytes reappear only at `any`
-// elements and inside maps, where full values start.
+// skipPayload expects no nested descriptor bytes except at full values inside maps or any elements (RFC §5.1).
 func (d *decodeState) skipPayload(descriptor []byte) error {
 	switch b := descriptor[0]; b {
 	case typeBool:
@@ -226,6 +258,7 @@ func (d *decodeState) skipPayload(descriptor []byte) error {
 		if err := d.enter(); err != nil {
 			return err
 		}
+
 		for range count {
 			if err := d.skipPayload(descriptor[1:]); err != nil {
 				return err
@@ -263,6 +296,7 @@ func (d *decodeState) skipUnionPayload() error {
 	if err := d.enter(); err != nil {
 		return err
 	}
+
 	if err := d.skipValue(); err != nil {
 		return err
 	}
@@ -278,8 +312,7 @@ func (d *decodeState) skip(n int) error {
 	return nil
 }
 
-// readString consumes a string payload (length VLQ + UTF-8 data), validating
-// the encoding, and returns the raw data bytes.
+// readString returns validated UTF-8 bytes backed by the input.
 func (d *decodeState) readString() ([]byte, error) {
 	n, err := d.readLength(d.options.MaxByteLength, "byte length")
 	if err != nil {
@@ -288,6 +321,7 @@ func (d *decodeState) readString() ([]byte, error) {
 	if err := d.need(n); err != nil {
 		return nil, err
 	}
+
 	s := d.data[d.offset : d.offset+n]
 	if !utf8.Valid(s) {
 		return nil, d.errorf("string payload is not well-formed UTF-8")
@@ -307,6 +341,7 @@ func (d *decodeState) readUnionName() ([]byte, error) {
 	if err := d.need(n); err != nil {
 		return nil, err
 	}
+
 	name := d.data[d.offset : d.offset+n]
 	if !utf8.Valid(name) {
 		return nil, d.errorf("union name is not well-formed UTF-8")
@@ -342,8 +377,6 @@ func (d *decodeState) checkNanoseconds(ns uint32) error {
 	return nil
 }
 
-// checkKeyOrder enforces key ordering and uniqueness (RFC §4.9.2) against
-// the previous key's complete encoded bytes; nil previous means the first key.
 func displayMapKey(key []byte) string {
 	switch key[0] {
 	case typeUint8:
@@ -367,10 +400,12 @@ func displayMapKey(key []byte) string {
 	}
 }
 
+// checkKeyOrder compares complete encoded keys for strict ordering (RFC §4.9.2); nil marks the first key.
 func (d *decodeState) checkKeyOrder(previous, key []byte) error {
 	if previous == nil {
 		return nil
 	}
+
 	switch bytes.Compare(previous, key) {
 	case 0:
 		return d.errorf("duplicate map key")
@@ -380,9 +415,7 @@ func (d *decodeState) checkKeyOrder(previous, key []byte) error {
 	return nil
 }
 
-// readMapKey validates and consumes one map key, returning its complete
-// encoded bytes and enforcing key-type, ordering, and duplicate rules
-// (RFC §4.9.1–4.9.2) against the previous key.
+// readMapKey returns a complete encoded key after validating its type and strict ordering (RFC §4.9.1–4.9.2).
 func (d *decodeState) readMapKey(previous []byte) ([]byte, error) {
 	if d.offset >= len(d.data) {
 		return nil, d.errorf("truncated")
@@ -390,6 +423,7 @@ func (d *decodeState) readMapKey(previous []byte) ([]byte, error) {
 	if b := d.data[d.offset]; !scalarKeyType(b) {
 		return nil, d.errorf("type 0x%02X is not a valid map key type", b)
 	}
+
 	start := d.offset
 	if err := d.skipValue(); err != nil {
 		return nil, err
@@ -412,6 +446,7 @@ func (d *decodeState) skipMapPayload() error {
 	if err := d.enter(); err != nil {
 		return err
 	}
+
 	var previous []byte
 	for range count {
 		key, err := d.readMapKey(previous)
@@ -423,6 +458,7 @@ func (d *decodeState) skipMapPayload() error {
 			return err
 		}
 	}
+
 	d.depth--
 	return nil
 }

@@ -3,10 +3,10 @@ package sef
 import (
 	"math"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
-	"unsafe"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +37,7 @@ func TestMarshal_InvalidUTF8(t *testing.T) {
 			Tag:  reflect.StructTag("sef:\"\\xff\""),
 		}})).Elem().Interface()},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := Marshal(tt.value)
@@ -60,6 +61,7 @@ func TestMarshal_UnknownStructTagOption(t *testing.T) {
 	type invalidTag struct {
 		Value uint8 `sef:"value,unknownopt"`
 	}
+
 	_, err := Marshal(invalidTag{Value: 1})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown tag option")
@@ -75,6 +77,7 @@ func TestEncodeError_Taxonomy(t *testing.T) {
 		var encodeError *EncodeError
 		require.ErrorAs(t, call(), &encodeError)
 	}
+
 	for _, call := range []func() error{
 		func() error { return Unmarshal([]byte{typeBool, 1}, true) },
 		func() error { return UnmarshalOptions{MaxElements: -1}.Validate([]byte{typeBool, 1}) },
@@ -118,6 +121,7 @@ func TestUnmarshalOptions_NegativeLimits(t *testing.T) {
 		{name: "total elements", options: UnmarshalOptions{MaxTotalElements: -1}},
 		{name: "byte length", options: UnmarshalOptions{MaxByteLength: -1}},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Error(t, tt.options.Validate([]byte{typeBool, 1}))
@@ -150,8 +154,10 @@ func TestUnmarshal_FastPathRewindRestoresTotalElements(t *testing.T) {
 		A []uint16 `sef:"a"`
 		B uint8    `sef:"b"`
 	}
+
 	data, err := Marshal(source{A: []uint16{1}, C: 2})
 	require.NoError(t, err)
+
 	var out target
 	err = UnmarshalOptions{MaxTotalElements: 6}.Unmarshal(data, &out)
 	require.Error(t, err)
@@ -164,6 +170,7 @@ func TestDecodeState_CheckLengthPlatformOverflow(t *testing.T) {
 	if uint64(math.MaxInt) == math.MaxUint64 {
 		t.Skip("VLQ values cannot exceed int on 64-bit platforms")
 	}
+
 	_, err := d.checkLength(uint64(math.MaxInt)+1, math.MaxInt, "element count")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "platform maximum")
@@ -179,10 +186,11 @@ func TestUnmarshal_IntUintPlatformRanges(t *testing.T) {
 		{name: "int below minimum", data: []byte{typeInt64, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF}, out: new(int)},
 		{name: "uint above maximum", data: []byte{typeUint64, 0, 0, 0, 0, 1, 0, 0, 0}, out: new(uint)},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := Unmarshal(tt.data, tt.out)
-			if unsafe.Sizeof(int(0)) == 4 {
+			if strconv.IntSize == 32 {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
@@ -204,6 +212,7 @@ func TestMarshal_IntUintSlicesUse64BitWire(t *testing.T) {
 func TestUnmarshal_LargeCompositeElementAvoidsFullPreallocation(t *testing.T) {
 	type largeElement [64 << 10]byte
 	data := append([]byte{typeArray, typeBytes, 32}, make([]byte, 32)...)
+
 	result := testing.Benchmark(func(b *testing.B) {
 		for b.Loop() {
 			var out []largeElement
@@ -212,6 +221,7 @@ func TestUnmarshal_LargeCompositeElementAvoidsFullPreallocation(t *testing.T) {
 			}
 		}
 	})
+
 	assert.Less(t, result.AllocedBytesPerOp(), int64(maxSlicePreallocationBytes))
 }
 
@@ -220,8 +230,10 @@ func TestUnmarshal_LargeStrings(t *testing.T) {
 		string(make([]byte, maxSharedStringBytes/2+1)),
 		string(make([]byte, maxSharedStringBytes/2+1)),
 	}
+
 	data, err := Marshal(value)
 	require.NoError(t, err)
+
 	var out []string
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, value, out)
@@ -240,15 +252,17 @@ func TestDecodeAny_BoundedPlanCache(t *testing.T) {
 			require.NoError(t, Unmarshal(data, &out))
 		}
 	}
-	dynamicDecodePlans.mu.Lock()
-	defer dynamicDecodePlans.mu.Unlock()
-	assert.LessOrEqual(t, len(dynamicDecodePlans.cache), maxDynamicDecodePlans)
+
+	defaultPlanner.dynamicDecodePlans.mu.Lock()
+	defer defaultPlanner.dynamicDecodePlans.mu.Unlock()
+	assert.LessOrEqual(t, len(defaultPlanner.dynamicDecodePlans.cache), maxDynamicDecodePlans)
 }
 
 func TestUnmarshal_LargeBytesMapKeyUsesStableType(t *testing.T) {
 	key := make([]byte, maxArrayBytesKeyLength+1)
 	data := append([]byte{typeMap, 1, typeBytes, byte(len(key))}, key...)
 	data = append(data, typeBool, 1)
+
 	var out map[any]any
 	require.NoError(t, Unmarshal(data, &out))
 	for decoded := range out {
@@ -256,6 +270,7 @@ func TestUnmarshal_LargeBytesMapKeyUsesStableType(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, key, bytesKey.Bytes())
 	}
+
 	reencoded, err := Marshal(out)
 	require.NoError(t, err)
 	assert.Equal(t, data, reencoded)
@@ -271,8 +286,10 @@ func TestMarshal_StructRoundTrip(t *testing.T) {
 		Labels: map[string]int{"z": 1, "ab": 2, "a": 3},
 		Joined: time.Unix(1719100800, 500).UTC(),
 	}
+
 	data, err := Marshal(in)
 	require.NoError(t, err)
+
 	var out profile
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, in, out)
@@ -283,9 +300,16 @@ func TestMarshal_StructRoundTrip(t *testing.T) {
 }
 
 func TestMarshal_OptionFields(t *testing.T) {
-	in := profile{Name: "x", Labels: map[string]int{}, Scores: []float64{}, Joined: time.Unix(0, 0).UTC()}
+	in := profile{
+		Name:   "x",
+		Labels: map[string]int{},
+		Scores: []float64{},
+		Joined: time.Unix(0, 0).UTC(),
+	}
+
 	data, err := Marshal(in)
 	require.NoError(t, err)
+
 	var out profile
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Nil(t, out.Email, "nil pointer encodes as None and decodes as nil")
@@ -308,6 +332,7 @@ func TestMarshalAppend(t *testing.T) {
 		Labels: map[string]int{"z": 1, "ab": 2, "a": 3},
 		Joined: time.Unix(1719100800, 500).UTC(),
 	}
+
 	data, err := Marshal(value)
 	require.NoError(t, err)
 
@@ -320,6 +345,7 @@ func TestMarshalAppend(t *testing.T) {
 	assert.Equal(t, append([]byte("prefix"), data...), prefixed)
 
 	dst := []byte("keep")
+
 	failed, err := MarshalAppend(dst, nil)
 	require.Error(t, err)
 	assert.Equal(t, dst, failed)
@@ -331,6 +357,7 @@ func TestMarshalAppend(t *testing.T) {
 	buf, err := MarshalAppend(nil, uint8(1))
 	require.NoError(t, err)
 	assert.Equal(t, []byte{typeUint8, 1}, buf)
+
 	buf = buf[:0]
 	buf, err = MarshalAppend(buf, "x")
 	require.NoError(t, err)
@@ -343,23 +370,19 @@ func TestMarshal_CycleDetection(t *testing.T) {
 	type node struct {
 		Next *node
 	}
+
 	n := new(node{})
 	n.Next = n
+
 	_, err := Marshal(n)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "deeper than")
 }
 
 func TestMarshal_FloatCanonicalization(t *testing.T) {
-	data, err := Marshal(negativeZero())
+	data, err := Marshal(math.Copysign(0, -1))
 	require.NoError(t, err)
 	assert.Equal(t, []byte{typeFloat64, 0, 0, 0, 0, 0, 0, 0, 0}, data, "-0.0 encodes as +0.0")
-}
-
-// negativeZero defeats the constant folder: the literal -0.0 is +0.0 in Go.
-func negativeZero() float64 {
-	zero := 0.0
-	return -zero
 }
 
 func TestMarshal_TagTypes(t *testing.T) {
@@ -368,11 +391,13 @@ func TestMarshal_TagTypes(t *testing.T) {
 		Duration  time.Duration `sef:"duration"`
 		Timestamp time.Time     `sef:"timestamp"`
 	}
+
 	in := &tags{
 		ID:        uuid.MustParse("550e8400-e29b-41d4-a716-446655440000"),
 		Duration:  90 * time.Minute,
 		Timestamp: time.Unix(-1, 999_999_999).UTC(),
 	}
+
 	for _, v := range []any{in.ID, in.Duration, in.Timestamp} {
 		data, err := Marshal(v)
 		require.NoError(t, err)
@@ -396,6 +421,7 @@ func TestUnmarshal_UnknownKeys(t *testing.T) {
 	type narrow struct {
 		B string `sef:"b"`
 	}
+
 	data, err := Marshal(wide{A: 1, B: "x"})
 	require.NoError(t, err)
 
@@ -414,8 +440,10 @@ func TestUnmarshal_MissingField(t *testing.T) {
 		A uint8  `sef:"a"`
 		B string `sef:"b"`
 	}
+
 	data, err := Marshal(narrow{B: "x"})
 	require.NoError(t, err)
+
 	var out wide
 	err = Unmarshal(data, &out)
 	require.Error(t, err, "schema field absent from the wire is an error (RFC 9.2)")
@@ -445,11 +473,13 @@ func TestRaw_PassThrough(t *testing.T) {
 		Extra  Raw    `sef:"extra"`
 		Shared string `sef:"shared"`
 	}
+
 	data, err := Marshal(inner{Extra: 9, Shared: "keep"})
 	require.NoError(t, err)
 
 	var proxy passthrough
 	require.NoError(t, Unmarshal(data, &proxy))
+
 	reencoded, err := Marshal(proxy)
 	require.NoError(t, err)
 	assert.Equal(t, data, reencoded, "Raw preserves fields byte-identically")
@@ -486,6 +516,7 @@ func TestMarshal_IntegerKeyOrder(t *testing.T) {
 func TestMarshal_BytesMapKeys(t *testing.T) {
 	data, err := Marshal(map[[2]byte]uint8{{0xAA, 0xBB}: 1})
 	require.NoError(t, err)
+
 	var out map[any]any
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, map[any]any{[2]byte{0xAA, 0xBB}: uint8(1)}, out)
@@ -502,9 +533,7 @@ func TestMarshal_UnsupportedTypes(t *testing.T) {
 	assert.Error(t, err, "*any maps to option(any), which is invalid")
 }
 
-// TestPlanCache_Concurrent exercises first-build races in the plan cache:
-// the types are fresh to this test binary, so goroutines compile plans
-// concurrently. Run under -race for this to prove anything.
+// TestPlanCache_Concurrent uses fresh types to exercise first-build races under -race.
 func TestPlanCache_Concurrent(t *testing.T) {
 	type inner struct {
 		N uint32 `sef:"n"`
@@ -521,11 +550,13 @@ func TestPlanCache_Concurrent(t *testing.T) {
 		F []float64 `sef:"f"`
 		R Raw       `sef:"r"`
 	}
+
 	values := []any{
 		concurrentA{A: []string{"x", ""}, B: map[string]uint16{"k": 1}},
 		concurrentB{I: new(inner{N: 5}), T: time.Unix(1719100800, 0).UTC()},
 		concurrentC{F: []float64{1.5}, R: Raw{typeBool, 1}},
 	}
+
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
@@ -548,23 +579,23 @@ func TestPlanCache_Concurrent(t *testing.T) {
 	wg.Wait()
 }
 
-// TestMarshal_RecursiveType passes the deferred-closure path that plan
-// building takes for self-referential types, on a finite value.
+// TestMarshal_RecursiveType exercises deferred plan lookup with a finite recursive value.
 func TestMarshal_RecursiveType(t *testing.T) {
 	type node struct {
 		Value uint32 `sef:"value"`
 		Next  *node  `sef:"next"`
 	}
+
 	in := node{Value: 1, Next: new(node{Value: 2, Next: new(node{Value: 3})})}
 	data, err := Marshal(in)
 	require.NoError(t, err)
+
 	var out node
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, in, out)
 }
 
-// TestUnmarshal_FastPathRewind: same field count as the schema but a key
-// mismatch forces the struct fast path to rewind into the general merge.
+// TestUnmarshal_FastPathRewind preserves the field count so a key mismatch forces a rewind.
 func TestUnmarshal_FastPathRewind(t *testing.T) {
 	type source struct {
 		A uint8 `sef:"a"`
@@ -574,17 +605,17 @@ func TestUnmarshal_FastPathRewind(t *testing.T) {
 		A uint8 `sef:"a"`
 		B uint8 `sef:"b"`
 	}
+
 	data, err := Marshal(source{A: 1, C: 2})
 	require.NoError(t, err)
+
 	var out target
 	err = Unmarshal(data, &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `missing field "b"`)
 }
 
-// TestUnmarshal_FastPathRewindTypeMismatch: matching keys but a different
-// wire type in the first field also rewinds, then fails in the merge with
-// the type error.
+// TestUnmarshal_FastPathRewindTypeMismatch forces a rewind with matching keys but a mismatched first type.
 func TestUnmarshal_FastPathRewindTypeMismatch(t *testing.T) {
 	type source struct {
 		A uint16 `sef:"a"`
@@ -594,8 +625,10 @@ func TestUnmarshal_FastPathRewindTypeMismatch(t *testing.T) {
 		A uint8 `sef:"a"`
 		B uint8 `sef:"b"`
 	}
+
 	data, err := Marshal(source{A: 1, B: 2})
 	require.NoError(t, err)
+
 	var out target
 	err = Unmarshal(data, &out)
 	require.Error(t, err)
@@ -606,6 +639,7 @@ func TestMarshal_EmptyStringsInSlice(t *testing.T) {
 	in := []string{"", "a", "", "bc", ""}
 	data, err := Marshal(in)
 	require.NoError(t, err)
+
 	var out []string
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, in, out)
@@ -620,11 +654,14 @@ func TestMarshal_IntAndUint(t *testing.T) {
 		I int64  `sef:"i"`
 		U uint64 `sef:"u"`
 	}
+
 	data, err := Marshal(platform{I: -5, U: 7})
 	require.NoError(t, err)
+
 	var out fixed
 	require.NoError(t, Unmarshal(data, &out), "int and uint encode as int64 and uint64")
 	assert.Equal(t, fixed{I: -5, U: 7}, out)
+
 	var back platform
 	require.NoError(t, Unmarshal(data, &back))
 	assert.Equal(t, platform{I: -5, U: 7}, back)
@@ -634,6 +671,7 @@ func TestMarshal_NonUTCTime(t *testing.T) {
 	in := time.Unix(1719100800, 123).In(time.FixedZone("UTC+5", 5*3600))
 	data, err := Marshal(in)
 	require.NoError(t, err)
+
 	var out time.Time
 	require.NoError(t, Unmarshal(data, &out))
 	assert.Equal(t, in.UTC(), out, "timestamps decode as UTC")

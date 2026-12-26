@@ -27,7 +27,9 @@ func Variant[T any](name string) UnionVariant {
 
 // RegisterUnion registers the variant set for non-empty interface type I.
 // It panics on invalid registration and must be called before the first
-// Marshal or Unmarshal involving I.
+// Marshal, Unmarshal, CompileEncoder, or CompileDecoder involving I.
+// Package-level MustCompileEncoder and MustCompileDecoder initializers run
+// before init, so register first and compile afterwards in the same init.
 func RegisterUnion[I any](variants ...UnionVariant) {
 	interfaceType := reflect.TypeFor[I]()
 	if interfaceType.Kind() != reflect.Interface || interfaceType.NumMethod() == 0 {
@@ -63,6 +65,7 @@ func RegisterUnion[I any](variants ...UnionVariant) {
 		if _, exists := spec.byType[variant.typ]; exists {
 			panic("sef: RegisterUnion duplicate variant type " + variant.typ.String())
 		}
+
 		entry := unionVariantSpec{
 			typ:         variant.typ,
 			encodedName: append(appendVLQ(nil, uint64(len(variant.name))), variant.name...),
@@ -73,6 +76,7 @@ func RegisterUnion[I any](variants ...UnionVariant) {
 
 	unionRegistry.mu.Lock()
 	defer unionRegistry.mu.Unlock()
+
 	if entry, exists := unionRegistry.entries[interfaceType]; exists {
 		if entry.spec == nil {
 			panic("sef: RegisterUnion for " + interfaceType.String() + " after first use")
@@ -104,6 +108,7 @@ var unionRegistry = struct {
 func unionSpecFor(interfaceType reflect.Type) *unionSpec {
 	unionRegistry.mu.Lock()
 	defer unionRegistry.mu.Unlock()
+
 	if entry, exists := unionRegistry.entries[interfaceType]; exists {
 		return entry.spec
 	}
@@ -111,11 +116,11 @@ func unionSpecFor(interfaceType reflect.Type) *unionSpec {
 	return nil
 }
 
-func unionVariantEncodePlan(variant unionVariantSpec) (*encodePlan, bool) {
+func (planner *Planner) unionVariantEncodePlan(variant unionVariantSpec) (*encodePlan, bool) {
 	if variant.typ.Kind() == reflect.Pointer {
-		return encodePlanLocked(variant.typ.Elem()), true
+		return planner.encodePlanLocked(variant.typ.Elem()), true
 	}
-	return encodePlanLocked(variant.typ), false
+	return planner.encodePlanLocked(variant.typ), false
 }
 
 func unionVariantDecodePlan(variant unionVariantSpec, planFor decodePlanForFunc) (*decodePlan, bool) {

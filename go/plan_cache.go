@@ -2,64 +2,83 @@ package sef
 
 import (
 	"reflect"
-	"slices"
 	"sync"
 )
 
-// A planCache compiles and caches one plan per Go type. Recursive types
-// resolve through building: an in-progress plan is returned by pointer and
-// its function fields are read at run time, after the build completed.
-// build is passed per call rather than stored to avoid an initialization
-// cycle between the cache variable and the build function referencing it.
+// planCache resolves recursion through unfinished plans whose functions are read only at run time.
 type planCache[P any] struct {
-	cache    sync.Map // reflect.Type -> *P
+	cache sync.Map // reflect.Type -> *P
+
 	mu       sync.Mutex
 	building map[reflect.Type]*P
 }
 
-func (c *planCache[P]) For(t reflect.Type, build func(*P, reflect.Type)) *P {
-	if v, ok := c.cache.Load(t); ok {
-		p, valid := v.(*P)
-		if !valid {
-			panic("sef: plan cache contains an unexpected type")
-		}
+func cachedPlan[P any](value any, ok bool) *P {
+	if !ok {
+		return nil
+	}
+
+	p, valid := value.(*P)
+	if !valid {
+		panic("sef: plan cache contains an unexpected type")
+	}
+	return p
+}
+
+func (c *planCache[P]) For(t reflect.Type, build func(*P, reflect.Type), failed func(*P) bool) *P {
+	if p := cachedPlan[P](c.cache.Load(t)); p != nil {
 		return p
 	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.locked(t, build)
+	plan := c.locked(t, build)
+
+	// Publish only complete plans: siblings built against failed ancestors need to be rebuilt independently.
+	aborted := false
+	for _, p := range c.building {
+		if failed(p) {
+			aborted = true
+			break
+		}
+	}
+
+	for typ, p := range c.building {
+		if !aborted || typ == t || failed(p) {
+			c.cache.Store(typ, p)
+		}
+	}
+	clear(c.building)
+
+	return plan
 }
 
 func (c *planCache[P]) locked(t reflect.Type, build func(*P, reflect.Type)) *P {
-	if v, ok := c.cache.Load(t); ok {
-		p, valid := v.(*P)
-		if !valid {
-			panic("sef: plan cache contains an unexpected type")
-		}
+	if p := cachedPlan[P](c.cache.Load(t)); p != nil {
 		return p
 	}
 	if p, ok := c.building[t]; ok {
 		return p
 	}
+
 	if c.building == nil {
 		c.building = map[reflect.Type]*P{}
 	}
+
 	p := new(P)
 	c.building[t] = p
 	build(p, t)
-	delete(c.building, t)
-	c.cache.Store(t, p)
 	return p
 }
 
-// A boundedPlanCache keeps wire-derived plans separate from plans for program
-// types. Its fixed-size FIFO bounds attacker-controlled type retention while
-// still reusing common descriptors across any-mode decodes.
+// boundedPlanCache limits attacker-controlled wire types with a FIFO separate from the Go type cache.
 type boundedPlanCache[P any] struct {
 	capacity int
+
 	mu       sync.Mutex
 	cache    map[reflect.Type]*P
 	order    []reflect.Type
+	next     int
 	building map[reflect.Type]*P
 }
 
@@ -76,19 +95,27 @@ func (c *boundedPlanCache[P]) locked(t reflect.Type, build func(*P, reflect.Type
 	if p, ok := c.building[t]; ok {
 		return p
 	}
+
 	if c.cache == nil {
-		c.cache = make(map[reflect.Type]*P, c.capacity)
+		if c.capacity <= 0 {
+			c.capacity = maxDynamicDecodePlans
+		}
+		c.cache = make(map[reflect.Type]*P)
 		c.building = make(map[reflect.Type]*P)
 	}
+
 	p := new(P)
 	c.building[t] = p
 	build(p, t)
 	delete(c.building, t)
+
 	if len(c.order) == c.capacity {
-		delete(c.cache, c.order[0])
-		c.order = slices.Delete(c.order, 0, 1)
+		delete(c.cache, c.order[c.next])
+		c.order[c.next] = t
+		c.next = (c.next + 1) % c.capacity
+	} else {
+		c.order = append(c.order, t)
 	}
 	c.cache[t] = p
-	c.order = append(c.order, t)
 	return p
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type invalidUnion interface{ invalidUnion() }
+
 type unionTestValue interface{ unionTestValue() }
 
 type unionText string
@@ -33,8 +35,10 @@ func (unionLateValue) unionLate() {}
 
 type unionCustom uint8 //nolint:recvcheck // Encoding reads a value; decoding mutates a pointer.
 
-func (unionCustom) unionTestValue()               {}
+func (unionCustom) unionTestValue() {}
+
 func (v unionCustom) MarshalSEF() ([]byte, error) { return Marshal(uint8(v)) }
+
 func (v *unionCustom) UnmarshalSEF(data []byte) error {
 	var value uint8
 	if err := Unmarshal(data, &value); err != nil {
@@ -95,6 +99,7 @@ func init() { //nolint:gochecknoinits // Fuzz targets require one process-wide, 
 		Variant[*documentGroup]("group"),
 	)
 	RegisterUnion[linkNode](Variant[*linkCell]("cell"))
+	RegisterUnion[invalidUnion](Variant[*badNode]("bad"))
 }
 
 func TestUnion_DocumentWireIdentity(t *testing.T) {
@@ -102,19 +107,17 @@ func TestUnion_DocumentWireIdentity(t *testing.T) {
 		&documentText{Content: "hi"},
 		&documentGroup{Children: []documentNode{&documentText{Content: "yo"}}},
 	}})
+
 	expected := spacedHexBytes(t,
 		"42 05 67 72 6F 75 70 41 01 31 08 63 68 69 6C 64 72 65 6E 40 42 02 "+
 			"04 74 65 78 74 41 01 31 07 63 6F 6E 74 65 6E 74 31 02 68 69 "+
 			"05 67 72 6F 75 70 41 01 31 08 63 68 69 6C 64 72 65 6E 40 42 01 "+
 			"04 74 65 78 74 41 01 31 07 63 6F 6E 74 65 6E 74 31 02 79 6F")
 
-	state := getEncodeState()
-	defer putEncodeState(state)
-	plan := encodePlanFor(reflect.TypeFor[documentNode]())
-	require.NoError(t, plan.err)
-	require.NoError(t, plan.full(state, reflect.ValueOf(&value).Elem()))
-	encoded := append([]byte(nil), state.buf...)
+	encoded, err := MustCompileEncoder[documentNode](MarshalOptions{}).Marshal(&value)
+	require.NoError(t, err)
 	assert.Equal(t, expected, encoded)
+
 	var decoded documentNode
 	require.NoError(t, Unmarshal(expected, &decoded))
 	assert.Equal(t, value, decoded)
@@ -132,11 +135,13 @@ func TestUnion_StructuralValid(t *testing.T) {
 		{name: "array", data: []byte{typeArray, typeUnion, 2, 1, 'a', typeUint8, 7, 1, 'b', typeString, 1, 'x'}},
 		{name: "map child", data: []byte{typeUnion, 1, 'u', typeMap, 1, typeString, 1, 'x', typeUint8, 1}},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.NoError(t, Validate(tt.data))
 			var value any
 			require.NoError(t, Unmarshal(tt.data, &value))
+
 			reencoded, err := Marshal(value)
 			require.NoError(t, err)
 			assert.Equal(t, tt.data, reencoded)
@@ -159,6 +164,7 @@ func TestUnion_StructuralInvalid(t *testing.T) {
 		{name: "reserved child", data: []byte{typeUnion, 1, 'a', 0}},
 		{name: "trailing bytes", data: []byte{typeUnion, 1, 'a', typeUint8, 1, 0}},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Error(t, Validate(tt.data))
@@ -208,11 +214,13 @@ func TestUnion_DynamicPlacements(t *testing.T) {
 		{name: "map value", value: map[string]Union{"x": value}, out: new(map[string]Union)},
 		{name: "any element", value: []any{value}, out: new([]any)},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			data, err := Marshal(tt.value)
 			require.NoError(t, err)
 			require.NoError(t, Unmarshal(data, tt.out))
+
 			reencoded, err := Marshal(tt.value)
 			require.NoError(t, err)
 			assert.Equal(t, data, reencoded)
@@ -226,6 +234,7 @@ func TestUnion_DynamicInvalid(t *testing.T) {
 		{Variant: string([]byte{0xFF}), Value: uint8(1)},
 		{Variant: "nil"},
 	}
+
 	for _, value := range tests {
 		_, err := Marshal(value)
 		require.Error(t, err)
@@ -254,6 +263,7 @@ func TestRegisterUnion_SealedHierarchy(t *testing.T) {
 	input := []unionNode{&unionTextNode{Text: "hello"}, &unionImageNode{Source: "image.png"}}
 	data, err := Marshal(input)
 	require.NoError(t, err)
+
 	var output []unionNode
 	require.NoError(t, Unmarshal(data, &output))
 	assert.Equal(t, input, output)
@@ -275,6 +285,7 @@ func TestRegisterUnion_DecodeErrors(t *testing.T) {
 		{name: "unknown name", data: []byte{typeUnion, 7, 'm', 'i', 's', 's', 'i', 'n', 'g', typeUint8, 1}},
 		{name: "wrong child descriptor", data: []byte{typeUnion, 4, 't', 'e', 'x', 't', typeUint8, 1}},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var output unionTestValue
@@ -306,6 +317,7 @@ func TestRegisterUnion_ConcurrentMarshal(t *testing.T) {
 	value := struct {
 		Value unionTestValue `sef:"value"`
 	}{Value: unionText("hello")}
+
 	var wait sync.WaitGroup
 	for range 32 {
 		wait.Go(func() {
@@ -323,6 +335,7 @@ func TestRegisterUnion_UnregisteredMentionsRegisterUnion(t *testing.T) {
 	type holder struct {
 		Value unregistered `sef:"value"`
 	}
+
 	_, err := Marshal(holder{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "RegisterUnion")
@@ -332,11 +345,16 @@ func TestRegisterUnion_Panics(t *testing.T) {
 	t.Run("double registration", func(t *testing.T) {
 		assert.Panics(t, func() { RegisterUnion[unionNode](Variant[*unionTextNode]("text")) })
 	})
+
 	t.Run("after first use", func(t *testing.T) {
-		_, err := descriptorFor(reflect.TypeFor[unionLate]())
+		_, err := defaultPlanner.descriptorFor(reflect.TypeFor[unionLate]())
 		require.Error(t, err)
 		assert.PanicsWithValue(t, "sef: RegisterUnion for sef.unionLate after first use", func() {
 			RegisterUnion[unionLate](Variant[unionLateValue]("late"))
 		})
 	})
+}
+
+func TestCompileInvalidUnionVariant(t *testing.T) {
+	requireCompileError[invalidUnion](t, new(Planner))
 }

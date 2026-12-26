@@ -5,9 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
-	"time"
 	"unsafe"
-	"uuid"
 )
 
 const (
@@ -15,18 +13,19 @@ const (
 	maxDynamicDecodePlans      = 64
 	maxSlicePreallocationBytes = 1 << 20
 	maxSharedStringBytes       = 1 << 20
+	maxSharedBytes             = 1 << 20
 )
 
 type decodeFunc func(d *decodeState, v reflect.Value) error
 
-// A decodePlan is the compiled decoder for one Go type. head is the expected
-// type byte plus descriptor; payload decodes the payload only; full checks
-// the head and decodes a complete value. minPayload is the smallest possible
-// encoded payload size, used to bound preallocation (RFC §11.1).
+// decodePlan uses the smallest possible payload size to bound preallocation (RFC §11.1).
 type decodePlan struct {
-	head       []byte
-	payload    decodeFunc
-	full       decodeFunc
+	head          []byte
+	payload, full struct {
+		value decodeFunc
+		at    decodePointerFunc
+	}
+
 	minPayload int
 	err        error
 }
@@ -35,64 +34,39 @@ func (p *decodePlan) fail(err error) {
 	p.err = err
 	p.minPayload = 1
 	fn := func(*decodeState, reflect.Value) error { return err }
-	p.payload, p.full = fn, fn
+	p.payload.value, p.full.value = fn, fn
 }
-
-var (
-	decodePlans        planCache[decodePlan]
-	dynamicDecodePlans = boundedPlanCache[decodePlan]{capacity: maxDynamicDecodePlans}
-)
 
 type decodePlanForFunc func(reflect.Type) *decodePlan
 
-func decodePlanFor(t reflect.Type) *decodePlan    { return decodePlans.For(t, buildDecodePlan) }
-func decodePlanLocked(t reflect.Type) *decodePlan { return decodePlans.locked(t, buildDecodePlan) }
-
-func dynamicDecodePlanFor(t reflect.Type) *decodePlan {
-	return dynamicDecodePlans.For(t, buildDynamicDecodePlan)
+func (planner *Planner) decodePlanFor(t reflect.Type) *decodePlan {
+	return planner.decodePlans.For(t, planner.buildDecodePlan, func(p *decodePlan) bool { return p.err != nil })
 }
 
-func dynamicDecodePlanLocked(t reflect.Type) *decodePlan {
-	return dynamicDecodePlans.locked(t, buildDynamicDecodePlan)
+func (planner *Planner) decodePlanLocked(t reflect.Type) *decodePlan {
+	return planner.decodePlans.locked(t, planner.buildDecodePlan)
 }
 
-// decodeInto decodes one complete value into a settable target.
-func decodeInto(d *decodeState, v reflect.Value) error {
-	return decodePlanFor(v.Type()).full(d, v)
+func (planner *Planner) dynamicDecodePlanFor(t reflect.Type) *decodePlan {
+	return planner.dynamicDecodePlans.For(t, planner.buildDynamicDecodePlan)
 }
 
-func decodeRawInto(d *decodeState, v reflect.Value) error {
-	start := d.offset
-	if err := d.skipValue(); err != nil {
-		return err
-	}
-	v.SetBytes(append([]byte(nil), d.data[start:d.offset]...))
-	return nil
+func (planner *Planner) dynamicDecodePlanLocked(t reflect.Type) *decodePlan {
+	return planner.dynamicDecodePlans.locked(t, planner.buildDynamicDecodePlan)
 }
 
 func decodeAnyInto(d *decodeState, v reflect.Value) error {
-	a, err := d.decodeAny()
+	a, err := d.decodeAny(false)
 	if err != nil {
 		return err
 	}
+
 	v.Set(reflect.ValueOf(a))
 	return nil
 }
 
-// decodeAny decodes one complete value into the natural Go representation:
-// scalars as their SEF-typed Go counterparts, options as typed pointers,
-// typed arrays as typed slices, maps as map[any]any (bytes keys become
-// [N]byte, the hashable form), tags as time.Time (UTC), time.Duration, and
-// uuid.UUID.
-func (d *decodeState) decodeAny() (any, error) {
-	return d.decodeAnyValue(false)
-}
-
-func (d *decodeState) decodeAnyMapKey() (any, error) {
-	return d.decodeAnyValue(true)
-}
-
-func (d *decodeState) decodeAnyValue(mapKey bool) (any, error) {
+// decodeAny uses comparable [N]byte or BytesKey values for bytes keys in map[any]any.
+func (d *decodeState) decodeAny(mapKey bool) (any, error) {
 	descriptor, err := d.readDescriptor()
 	if err != nil {
 		return nil, err
@@ -100,34 +74,31 @@ func (d *decodeState) decodeAnyValue(mapKey bool) (any, error) {
 	if descriptor[0] == typeAny {
 		return nil, d.errorf("0x02 (any) is not a value type byte")
 	}
+
 	t, _, err := typeFromDescriptor(descriptor)
 	if err != nil {
 		return nil, err
 	}
 	if mapKey && descriptor[0] == typeBytes {
-		length, err := d.readLength(d.options.MaxByteLength, "byte length")
+		b, err := d.readBytes()
 		if err != nil {
 			return nil, err
 		}
-		if err := d.need(length); err != nil {
-			return nil, err
-		}
-		if length <= maxArrayBytesKeyLength {
-			array := reflect.New(reflect.ArrayOf(length, byteType)).Elem()
-			reflect.Copy(array, reflect.ValueOf(d.data[d.offset:d.offset+length]))
-			d.offset += length
+		if len(b) <= maxArrayBytesKeyLength {
+			array := reflect.New(reflect.ArrayOf(len(b), byteType)).Elem()
+			reflect.Copy(array, reflect.ValueOf(b))
 			return array.Interface(), nil
 		}
-		key := BytesKey{data: string(d.data[d.offset : d.offset+length])}
-		d.offset += length
-		return key, nil
+		return BytesKey{data: string(b)}, nil
 	}
-	plan := dynamicDecodePlanFor(t)
+
+	plan := d.options.Planner.dynamicDecodePlanFor(t)
 	if plan.err != nil {
 		return nil, plan.err
 	}
+
 	v := reflect.New(t).Elem()
-	if err := plan.payload(d, v); err != nil {
+	if err := plan.payload.value(d, v); err != nil {
 		return nil, err
 	}
 	return v.Interface(), nil
@@ -136,7 +107,7 @@ func (d *decodeState) decodeAnyValue(mapKey bool) (any, error) {
 func buildDynamicUnionDecodePlan(p *decodePlan) {
 	p.head = []byte{typeUnion}
 	p.minPayload = 4
-	p.payload = func(d *decodeState, v reflect.Value) error {
+	p.payload.value = func(d *decodeState, v reflect.Value) error {
 		name, err := d.readUnionName()
 		if err != nil {
 			return err
@@ -147,21 +118,24 @@ func buildDynamicUnionDecodePlan(p *decodePlan) {
 		if err := d.enter(); err != nil {
 			return err
 		}
-		value, err := d.decodeAny()
+
+		value, err := d.decodeAny(false)
 		if err != nil {
 			return err
 		}
 		d.depth--
+
 		v.Field(0).SetString(string(name))
 		v.Field(1).Set(reflect.ValueOf(value))
 		return nil
 	}
-	p.full = func(d *decodeState, v reflect.Value) error {
+
+	p.full.value = func(d *decodeState, v reflect.Value) error {
 		if d.offset >= len(d.data) || d.data[d.offset] != typeUnion {
 			return d.errorf("wire type does not match target %s (expected type bytes % X)", unionGoType, p.head)
 		}
 		d.offset++
-		return p.payload(d, v)
+		return p.payload.value(d, v)
 	}
 }
 
@@ -171,6 +145,7 @@ func buildRegisteredUnionDecodePlan(p *decodePlan, t reflect.Type, planFor decod
 		p.fail(encodeErrorf("sef: cannot decode into unregistered non-empty interface type %s; call RegisterUnion", t))
 		return
 	}
+
 	type decoder struct {
 		variant unionVariantSpec
 		plan    *decodePlan
@@ -181,9 +156,10 @@ func buildRegisteredUnionDecodePlan(p *decodePlan, t reflect.Type, planFor decod
 		plan, pointer := unionVariantDecodePlan(variant, planFor)
 		decoders[name] = decoder{variant: variant, plan: plan, pointer: pointer}
 	}
+
 	p.head = []byte{typeUnion}
 	p.minPayload = 4
-	p.payload = func(d *decodeState, v reflect.Value) error {
+	p.payload.value = func(d *decodeState, v reflect.Value) error {
 		name, err := d.readUnionName()
 		if err != nil {
 			return err
@@ -192,21 +168,24 @@ func buildRegisteredUnionDecodePlan(p *decodePlan, t reflect.Type, planFor decod
 		if !ok {
 			return d.errorf("unknown union variant %q for %s", name, t)
 		}
+
 		if err := d.chargeElements(1); err != nil {
 			return err
 		}
 		if err := d.enter(); err != nil {
 			return err
 		}
+
 		valueType := entry.variant.typ
 		if entry.pointer {
 			valueType = valueType.Elem()
 		}
 		value := reflect.New(valueType).Elem()
-		if err := entry.plan.full(d, value); err != nil {
+		if err := entry.plan.full.value(d, value); err != nil {
 			return err
 		}
 		d.depth--
+
 		if entry.pointer {
 			pointer := reflect.New(valueType)
 			pointer.Elem().Set(value)
@@ -216,34 +195,47 @@ func buildRegisteredUnionDecodePlan(p *decodePlan, t reflect.Type, planFor decod
 		}
 		return nil
 	}
-	p.full = func(d *decodeState, v reflect.Value) error {
+
+	p.full.value = func(d *decodeState, v reflect.Value) error {
 		if d.offset >= len(d.data) || d.data[d.offset] != typeUnion {
 			return d.errorf("wire type does not match target %s (expected type bytes % X)", t, p.head)
 		}
 		d.offset++
-		return p.payload(d, v)
+		return p.payload.value(d, v)
 	}
 }
 
-func buildDecodePlan(p *decodePlan, t reflect.Type) {
-	buildDecodePlanWith(p, t, decodePlanLocked)
+func (planner *Planner) buildDecodePlan(p *decodePlan, t reflect.Type) {
+	planner.buildDecodePlanWith(p, t, planner.decodePlanLocked)
 }
 
-func buildDynamicDecodePlan(p *decodePlan, t reflect.Type) {
-	buildDecodePlanWith(p, t, dynamicDecodePlanLocked)
+func (planner *Planner) buildDynamicDecodePlan(p *decodePlan, t reflect.Type) {
+	planner.buildDecodePlanWith(p, t, planner.dynamicDecodePlanLocked)
 }
 
-func buildDecodePlanWith(p *decodePlan, t reflect.Type, planFor decodePlanForFunc) {
+func (planner *Planner) buildDecodePlanWith(p *decodePlan, t reflect.Type, planFor decodePlanForFunc) {
+	defer func() {
+		if p.head != nil && p.err == nil && p.payload.at == nil {
+			p.payload.at = func(d *decodeState, ptr unsafe.Pointer) error {
+				return p.payload.value(d, reflect.NewAt(t, ptr).Elem())
+			}
+		}
+		if p.full.at == nil {
+			p.full.at = func(d *decodeState, ptr unsafe.Pointer) error { return p.full.value(d, reflect.NewAt(t, ptr).Elem()) }
+		}
+	}()
+
 	if t.Kind() == reflect.Interface && t.NumMethod() != 0 {
 		buildRegisteredUnionDecodePlan(p, t, planFor)
 		return
 	}
 	if t.Implements(unmarshalerType) || (t.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(unmarshalerType)) {
-		p.full = func(d *decodeState, v reflect.Value) error {
+		p.full.value = func(d *decodeState, v reflect.Value) error {
 			start := d.offset
 			if err := d.skipValue(); err != nil {
 				return err
 			}
+
 			if t.Kind() == reflect.Pointer && v.IsNil() {
 				v.Set(reflect.New(t.Elem()))
 			}
@@ -251,23 +243,23 @@ func buildDecodePlanWith(p *decodePlan, t reflect.Type, planFor decodePlanForFun
 			if !t.Implements(unmarshalerType) {
 				unmarshalerValue = v.Addr()
 			}
-			if err := unmarshalerValue.Interface().(Unmarshaler).UnmarshalSEF(d.data[start:d.offset]); err != nil { //nolint:errcheck // Method-set check above proves this assertion.
+			if err := unmarshalerValue.Interface().(Unmarshaler).UnmarshalSEF(d.data[start:d.offset:d.offset]); err != nil { //nolint:errcheck // Method-set check above proves this assertion.
 				return &DecodeError{Offset: start, Message: err.Error()}
 			}
 			return nil
 		}
-		p.payload = func(*decodeState, reflect.Value) error {
+		p.payload.value = func(*decodeState, reflect.Value) error {
 			return encodeErrorf("sef: custom SEF type %s cannot appear under a type descriptor", t)
 		}
 		p.minPayload = 2
 		return
 	}
 	if t == rawType {
-		p.full = decodeRawInto
-		p.payload = func(*decodeState, reflect.Value) error {
+		p.full.at, p.minPayload = buildDecodePayloadAt(t, planFor)
+		p.full.value = func(d *decodeState, v reflect.Value) error { return p.full.at(d, v.Addr().UnsafePointer()) }
+		p.payload.value = func(*decodeState, reflect.Value) error {
 			return encodeErrorf("sef: Raw cannot appear under a type descriptor")
 		}
-		p.minPayload = 2
 		return
 	}
 	if t == unionGoType {
@@ -276,224 +268,140 @@ func buildDecodePlanWith(p *decodePlan, t reflect.Type, planFor decodePlanForFun
 	}
 	if t.Kind() == reflect.Interface {
 		// Behind the `any` descriptor an element is a full value.
-		p.payload, p.full = decodeAnyInto, decodeAnyInto
+		p.payload.value, p.full.value = decodeAnyInto, decodeAnyInto
 		p.minPayload = 2
 		return
 	}
-	head, err := descriptorFor(t)
+
+	head, err := planner.descriptorFor(t)
 	if err != nil {
 		p.fail(err)
 		return
 	}
-	payload, minPayload, err := buildDecodePayload(t, planFor)
-	if err != nil {
-		p.fail(err)
-		return
-	}
+
 	p.head = head
-	p.payload = payload
-	p.minPayload = minPayload
-	descriptorDepth := len(head) - 1
-	p.full = func(d *decodeState, v reflect.Value) error {
-		if descriptorDepth > d.options.MaxDepth {
-			return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
+	p.payload.at, p.minPayload = buildDecodePayloadAt(t, planFor)
+	if p.payload.at == nil {
+		p.minPayload = 1
+		if t.Kind() == reflect.Struct {
+			p.payload.at, err = buildDecodeStructPayload(t, planFor)
+		} else {
+			p.payload.value, err = buildDecodePayload(t, planFor)
 		}
-		if !bytes.HasPrefix(d.data[d.offset:], head) {
-			return d.errorf("wire type does not match target %s (expected type bytes % X)", t, head)
+		if err != nil {
+			p.fail(err)
+			return
 		}
-		d.offset += len(head)
-		return payload(d, v)
 	}
+	if p.payload.at != nil {
+		p.payload.value = func(d *decodeState, v reflect.Value) error { return p.payload.at(d, v.Addr().UnsafePointer()) }
+	}
+
+	descriptorDepth := len(head) - 1
+	p.full.value = func(d *decodeState, v reflect.Value) error { return p.full.at(d, v.Addr().UnsafePointer()) }
+	p.full.at = func(d *decodeState, ptr unsafe.Pointer) error {
+		if err := d.takeHead(head, descriptorDepth, t); err != nil {
+			return err
+		}
+		return p.payload.at(d, ptr)
+	}
+}
+
+func (d *decodeState) takeHead(head []byte, depth int, t reflect.Type) error {
+	if depth > d.options.MaxDepth {
+		return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
+	}
+	if !bytes.HasPrefix(d.data[d.offset:], head) {
+		return d.errorf("wire type does not match target %s (expected type bytes % X)", t, head)
+	}
+	d.offset += len(head)
+	return nil
 }
 
 type decodePointerFunc func(d *decodeState, p unsafe.Pointer) error
 
-// buildDecodePayloadAt compiles a payload decoder that writes through a raw
-// pointer to the target value, skipping reflect.Value entirely. It covers the
-// fixed-layout leaf types; container kinds return nil and keep the reflect
-// path. Every store goes through a typed pointer so the compiler emits the
-// write barriers GC safety requires.
+func decodeScalarAt[T any](read func(*decodeState) (T, error)) decodePointerFunc {
+	return func(d *decodeState, ptr unsafe.Pointer) error {
+		value, err := read(d)
+		if err != nil {
+			return err
+		}
+		*(*T)(ptr) = value
+		return nil
+	}
+}
+
+// buildDecodePayloadAt must store through typed pointers so the compiler emits GC write barriers.
 func buildDecodePayloadAt(t reflect.Type, planFor decodePlanForFunc) (decodePointerFunc, int) {
 	switch t {
+	case rawType:
+		return func(d *decodeState, p unsafe.Pointer) error {
+			start := d.offset
+			if err := d.skipValue(); err != nil {
+				return err
+			}
+			*(*Raw)(p) = d.materializeBytes(d.data[start:d.offset:d.offset])
+			return nil
+		}, 2
+	case bytesKeyType:
+		return func(d *decodeState, p unsafe.Pointer) error {
+			b, err := d.readBytes()
+			if err != nil {
+				return err
+			}
+			*(*BytesKey)(p) = BytesKey{data: string(b)}
+			return nil
+		}, 1
 	case timeType:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(12); err != nil {
-				return err
-			}
-			sec := int64(binary.LittleEndian.Uint64(d.data[d.offset:]))
-			ns := binary.LittleEndian.Uint32(d.data[d.offset+8:])
-			if err := d.checkNanoseconds(ns); err != nil {
-				return err
-			}
-			d.offset += 12
-			*(*time.Time)(p) = time.Unix(sec, int64(ns)).UTC()
-			return nil
-		}, 12
+		return decodeScalarAt((*decodeState).decodeTimestamp), 12
 	case durationType:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			*(*time.Duration)(p) = time.Duration(binary.LittleEndian.Uint64(d.data[d.offset:]))
-			d.offset += 8
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeDuration), 8
 	case uuidType:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(16); err != nil {
-				return err
-			}
-			copy((*(*uuid.UUID)(p))[:], d.data[d.offset:])
-			d.offset += 16
-			return nil
-		}, 16
+		return decodeScalarAt((*decodeState).decodeUUID), 16
 	}
+
 	switch t.Kind() {
 	case reflect.Bool:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			b, err := d.readByte()
-			if err != nil {
-				return err
-			}
-			if b > 1 {
-				return d.errorf("invalid bool payload 0x%02X", b)
-			}
-			*(*bool)(p) = b == 1
-			return nil
-		}, 1
+		return decodeScalarAt((*decodeState).decodeBool), 1
 	case reflect.Uint8:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			b, err := d.readByte()
-			if err != nil {
-				return err
-			}
-			*(*uint8)(p) = b
-			return nil
-		}, 1
+		return decodeScalarAt((*decodeState).readByte), 1
 	case reflect.Uint16:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(2); err != nil {
-				return err
-			}
-			*(*uint16)(p) = binary.LittleEndian.Uint16(d.data[d.offset:])
-			d.offset += 2
-			return nil
-		}, 2
+		return decodeScalarAt((*decodeState).decodeUint16), 2
 	case reflect.Uint32:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(4); err != nil {
-				return err
-			}
-			*(*uint32)(p) = binary.LittleEndian.Uint32(d.data[d.offset:])
-			d.offset += 4
-			return nil
-		}, 4
+		return decodeScalarAt((*decodeState).decodeUint32), 4
 	case reflect.Uint64:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			*(*uint64)(p) = binary.LittleEndian.Uint64(d.data[d.offset:])
-			d.offset += 8
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeUint64), 8
 	case reflect.Uint:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			value := binary.LittleEndian.Uint64(d.data[d.offset:])
-			if uint64(uint(value)) != value {
-				return d.errorf("uint64 value %d overflows uint", value)
-			}
-			*(*uint)(p) = uint(value)
-			d.offset += 8
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeUint), 8
 	case reflect.Int8:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			b, err := d.readByte()
-			if err != nil {
-				return err
-			}
-			*(*int8)(p) = int8(b)
-			return nil
-		}, 1
+		return decodeScalarAt((*decodeState).decodeInt8), 1
 	case reflect.Int16:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(2); err != nil {
-				return err
-			}
-			*(*int16)(p) = int16(binary.LittleEndian.Uint16(d.data[d.offset:]))
-			d.offset += 2
-			return nil
-		}, 2
+		return decodeScalarAt((*decodeState).decodeInt16), 2
 	case reflect.Int32:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(4); err != nil {
-				return err
-			}
-			*(*int32)(p) = int32(binary.LittleEndian.Uint32(d.data[d.offset:]))
-			d.offset += 4
-			return nil
-		}, 4
+		return decodeScalarAt((*decodeState).decodeInt32), 4
 	case reflect.Int64:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			*(*int64)(p) = int64(binary.LittleEndian.Uint64(d.data[d.offset:]))
-			d.offset += 8
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeInt64), 8
 	case reflect.Int:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			value := int64(binary.LittleEndian.Uint64(d.data[d.offset:]))
-			if int64(int(value)) != value {
-				return d.errorf("int64 value %d overflows int", value)
-			}
-			*(*int)(p) = int(value)
-			d.offset += 8
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeInt), 8
 	case reflect.Float32:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(4); err != nil {
-				return err
-			}
-			bits := binary.LittleEndian.Uint32(d.data[d.offset:])
-			if err := d.checkFloat32(bits); err != nil {
-				return err
-			}
-			d.offset += 4
-			*(*float32)(p) = math.Float32frombits(bits)
-			return nil
-		}, 4
+		return decodeScalarAt((*decodeState).decodeFloat32), 4
 	case reflect.Float64:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			if err := d.need(8); err != nil {
-				return err
-			}
-			bits := binary.LittleEndian.Uint64(d.data[d.offset:])
-			if err := d.checkFloat64(bits); err != nil {
-				return err
-			}
-			d.offset += 8
-			*(*float64)(p) = math.Float64frombits(bits)
-			return nil
-		}, 8
+		return decodeScalarAt((*decodeState).decodeFloat64), 8
 	case reflect.String:
-		return func(d *decodeState, p unsafe.Pointer) error {
-			s, err := d.readString()
-			if err != nil {
-				return err
+		return decodeScalarAt((*decodeState).decodeString), 1
+	case reflect.Slice:
+		switch t.Elem().Kind() {
+		case reflect.Uint8:
+			return decodeScalarAt((*decodeState).decodeBytes), 1
+		case reflect.String:
+			return decodeStrings, 1
+		case reflect.Slice:
+			if t.Elem().Elem().Kind() == reflect.Uint8 {
+				return decodeByteSlices, 1
 			}
-			*(*string)(p) = string(s)
-			return nil
-		}, 1
+		default:
+		}
+		return nil, 0
 	case reflect.Pointer:
 		elementType := t.Elem()
 		inner := planFor(elementType)
@@ -513,7 +421,7 @@ func buildDecodePayloadAt(t reflect.Type, planFor decodePlanForFunc) (decodePoin
 			case 1:
 				value := reflect.New(elementType)
 				*(*unsafe.Pointer)(p) = value.UnsafePointer()
-				if err := inner.payload(d, value.Elem()); err != nil {
+				if err := inner.payload.value(d, value.Elem()); err != nil {
 					return err
 				}
 				d.depth--
@@ -527,43 +435,16 @@ func buildDecodePayloadAt(t reflect.Type, planFor decodePlanForFunc) (decodePoin
 	}
 }
 
-func buildDecodePayload(t reflect.Type, planFor decodePlanForFunc) (decodeFunc, int, error) {
-	// Leaf types decode through the pointer path; every internal decode
-	// target (New.Elem, MakeSlice elements, struct fields) is addressable.
-	if at, minPayload := buildDecodePayloadAt(t, planFor); at != nil {
-		return func(d *decodeState, v reflect.Value) error {
-			return at(d, v.Addr().UnsafePointer())
-		}, minPayload, nil
-	}
+func buildDecodePayload(t reflect.Type, planFor decodePlanForFunc) (decodeFunc, error) {
 	switch t.Kind() {
 	case reflect.Slice:
-		if t.Elem().Kind() == reflect.Uint8 {
-			return func(d *decodeState, v reflect.Value) error {
-				n, err := d.readLength(d.options.MaxByteLength, "byte length")
-				if err != nil {
-					return err
-				}
-				if err := d.need(n); err != nil {
-					return err
-				}
-				b := make([]byte, n)
-				copy(b, d.data[d.offset:])
-				v.SetBytes(b)
-				d.offset += n
-				return nil
-			}, 1, nil
-		}
-		return buildDecodeSlicePayload(t, planFor), 1, nil
+		return buildDecodeSlicePayload(t, planFor), nil
 	case reflect.Array:
-		return buildDecodeFixedArrayPayload(t, planFor), 1, nil
+		return buildDecodeFixedArrayPayload(t, planFor), nil
 	case reflect.Map:
-		fn, err := buildDecodeMapPayload(t, planFor)
-		return fn, 1, err
-	case reflect.Struct:
-		fn, err := buildDecodeStructPayload(t, planFor)
-		return fn, 1, err
+		return buildDecodeMapPayload(t, planFor)
 	default:
-		return nil, 0, encodeErrorf("sef: unsupported type %s", t)
+		return nil, encodeErrorf("sef: unsupported type %s", t)
 	}
 }
 
@@ -585,6 +466,7 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			if err := d.enter(); err != nil {
 				return err
 			}
+
 			total := count * size
 			s := reflect.MakeSlice(t, count, count)
 			if count > 0 {
@@ -596,6 +478,7 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			return nil
 		}
 	}
+
 	switch elementType.Kind() {
 	case reflect.Float32:
 		return func(d *decodeState, v reflect.Value) error {
@@ -612,6 +495,7 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			if err := d.enter(); err != nil {
 				return err
 			}
+
 			s := reflect.MakeSlice(t, count, count)
 			out := unsafe.Slice((*float32)(s.UnsafePointer()), count)
 			for i := range out {
@@ -622,6 +506,7 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 				d.offset += 4
 				out[i] = math.Float32frombits(bits)
 			}
+
 			d.depth--
 			v.Set(s)
 			return nil
@@ -641,6 +526,7 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			if err := d.enter(); err != nil {
 				return err
 			}
+
 			s := reflect.MakeSlice(t, count, count)
 			out := unsafe.Slice((*float64)(s.UnsafePointer()), count)
 			for i := range out {
@@ -651,74 +537,16 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 				d.offset += 8
 				out[i] = math.Float64frombits(bits)
 			}
-			d.depth--
-			v.Set(s)
-			return nil
-		}
-	case reflect.String:
-		return func(d *decodeState, v reflect.Value) error {
-			count, err := d.readLength(d.options.MaxElements, "element count")
-			if err != nil {
-				return err
-			}
-			if err := d.chargeElements(count); err != nil {
-				return err
-			}
-			if count > len(d.data)-d.offset {
-				return d.errorf("truncated: %d elements cannot fit in %d remaining bytes", count, len(d.data)-d.offset)
-			}
-			if err := d.enter(); err != nil {
-				return err
-			}
-			// First pass validates every string and totals their bytes. Small
-			// arrays use one shared backing allocation; large totals copy each
-			// string separately so retaining one does not pin all string data.
-			start := d.offset
-			total := 0
-			for range count {
-				s, err := d.readString()
-				if err != nil {
-					return err
-				}
-				total += len(s)
-			}
-			s := reflect.MakeSlice(t, count, count)
-			out := unsafe.Slice((*string)(s.UnsafePointer()), count)
-			d.offset = start
-			if total <= maxSharedStringBytes {
-				backing := make([]byte, 0, total)
-				for i := range out {
-					n, err := d.readLength(d.options.MaxByteLength, "byte length")
-					if err != nil {
-						return err
-					}
-					if n > 0 {
-						pos := len(backing)
-						backing = append(backing, d.data[d.offset:d.offset+n]...)
-						d.offset += n
-						out[i] = unsafe.String(&backing[pos], n)
-					}
-				}
-			} else {
-				for i := range out {
-					n, err := d.readLength(d.options.MaxByteLength, "byte length")
-					if err != nil {
-						return err
-					}
-					out[i] = string(d.data[d.offset : d.offset+n])
-					d.offset += n
-				}
-			}
+
 			d.depth--
 			v.Set(s)
 			return nil
 		}
 	default:
-		// Fall through to the generic element decoder.
 	}
-	// Leaf element types decode through the pointer path, stepping by element
-	// size instead of materializing a reflect.Value per element.
-	if at, minPayload := buildDecodePayloadAt(elementType, planFor); at != nil {
+
+	// Nested slices still need the preallocation bound below.
+	if at, minPayload := buildDecodePayloadAt(elementType, planFor); at != nil && elementType.Kind() != reflect.Slice {
 		size := elementType.Size()
 		return func(d *decodeState, v reflect.Value) error {
 			count, err := d.readLength(d.options.MaxElements, "element count")
@@ -728,12 +556,13 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			if err := d.chargeElements(count); err != nil {
 				return err
 			}
-			if count*max(minPayload, 1) > len(d.data)-d.offset {
+			if count > (len(d.data)-d.offset)/max(minPayload, 1) {
 				return d.errorf("truncated: %d elements cannot fit in %d remaining bytes", count, len(d.data)-d.offset)
 			}
 			if err := d.enter(); err != nil {
 				return err
 			}
+
 			s := reflect.MakeSlice(t, count, count)
 			p := s.UnsafePointer()
 			for i := range count {
@@ -741,11 +570,13 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 					return err
 				}
 			}
+
 			d.depth--
 			v.Set(s)
 			return nil
 		}
 	}
+
 	elem := planFor(elementType)
 	return func(d *decodeState, v reflect.Value) error {
 		count, err := d.readLength(d.options.MaxElements, "element count")
@@ -755,20 +586,19 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 		if err := d.chargeElements(count); err != nil {
 			return err
 		}
-		// Every element occupies at least minPayload bytes, so a count the
-		// remaining input cannot hold is truncation — checked before the
-		// allocation so it is never driven by the count alone (RFC §11.1).
+		// Check the minimum wire size before letting an untrusted count drive allocation (RFC §11.1).
 		if count > (len(d.data)-d.offset)/max(elem.minPayload, 1) {
 			return d.errorf("truncated: %d elements cannot fit in %d remaining bytes", count, len(d.data)-d.offset)
 		}
 		if err := d.enter(); err != nil {
 			return err
 		}
+
 		elementSize := elementType.Size()
 		if elementSize == 0 || uint64(count) <= uint64(maxSlicePreallocationBytes)/uint64(elementSize) {
 			s := reflect.MakeSlice(t, count, count)
 			for i := range count {
-				if err := elem.payload(d, s.Index(i)); err != nil {
+				if err := elem.payload.value(d, s.Index(i)); err != nil {
 					return err
 				}
 			}
@@ -776,13 +606,15 @@ func buildDecodeSlicePayload(t reflect.Type, planFor decodePlanForFunc) decodeFu
 			v.Set(s)
 			return nil
 		}
+
 		s := reflect.MakeSlice(t, 0, 0)
 		for range count {
 			s = reflect.Append(s, reflect.Zero(elementType))
-			if err := elem.payload(d, s.Index(s.Len()-1)); err != nil {
+			if err := elem.payload.value(d, s.Index(s.Len()-1)); err != nil {
 				return err
 			}
 		}
+
 		d.depth--
 		v.Set(s)
 		return nil
@@ -803,11 +635,13 @@ func buildDecodeFixedArrayPayload(t reflect.Type, planFor decodePlanForFunc) dec
 			if err := d.need(n); err != nil {
 				return err
 			}
-			reflect.Copy(v, reflect.ValueOf(d.data[d.offset:d.offset+n]))
+
+			copy(v.Bytes(), d.data[d.offset:d.offset+n])
 			d.offset += n
 			return nil
 		}
 	}
+
 	elem := planFor(t.Elem())
 	return func(d *decodeState, v reflect.Value) error {
 		count, err := d.readLength(d.options.MaxElements, "element count")
@@ -823,11 +657,13 @@ func buildDecodeFixedArrayPayload(t reflect.Type, planFor decodePlanForFunc) dec
 		if err := d.enter(); err != nil {
 			return err
 		}
+
 		for i := range n {
-			if err := elem.payload(d, v.Index(i)); err != nil {
+			if err := elem.payload.value(d, v.Index(i)); err != nil {
 				return err
 			}
 		}
+
 		d.depth--
 		return nil
 	}
@@ -838,32 +674,18 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 	if err := validMapKeyType(keyType); err != nil {
 		return nil, err
 	}
+
 	keyPlan := planFor(keyType)
 	valuePlan := planFor(t.Elem())
 	elementType := t.Elem()
 	anyKeys := keyType.Kind() == reflect.Interface
-	// Leaf key and value types decode straight into the reused temporaries
-	// through their stable addresses, skipping the full-plan reflect wrapper
-	// on every entry.
-	keyAt, _ := buildDecodePayloadAt(keyType, planFor)
-	valueAt, _ := buildDecodePayloadAt(elementType, planFor)
-	var keyHead, valueHead []byte
-	if keyAt != nil {
-		if h, err := descriptorFor(keyType); err == nil {
-			keyHead = h
-		} else {
-			keyAt = nil
-		}
-	}
-	if valueAt != nil {
-		if h, err := descriptorFor(elementType); err == nil {
-			valueHead = h
-		} else {
-			valueAt = nil
-		}
-	}
+
+	// Stable temporary addresses let static heads bypass reflection on each entry.
+	keyAt, valueAt := keyPlan.payload.at, valuePlan.payload.at
+	keyHead, valueHead := keyPlan.head, valuePlan.head
 	keyDescriptorDepth := len(keyHead) - 1
 	valueDescriptorDepth := len(valueHead) - 1
+
 	return func(d *decodeState, v reflect.Value) error {
 		count, err := d.readLength(d.options.MaxElements, "element count")
 		if err != nil {
@@ -875,12 +697,13 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 		if err := d.enter(); err != nil {
 			return err
 		}
+
 		m := reflect.MakeMapWithSize(t, min(count, (len(d.data)-d.offset)/2+1))
-		// SetMapIndex copies key and value into the map, so one pair of
-		// temporaries serves every entry.
+		// SetMapIndex copies each entry, so the same temporaries can serve the whole map.
 		key := reflect.New(keyType).Elem()
 		value := reflect.New(elementType).Elem()
 		keyPointer, valuePointer := key.Addr().UnsafePointer(), value.Addr().UnsafePointer()
+
 		var previous []byte
 		for range count {
 			if d.offset >= len(d.data) {
@@ -889,25 +712,22 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 			if b := d.data[d.offset]; !scalarKeyType(b) {
 				return d.errorf("type 0x%02X is not a valid map key type", b)
 			}
+
 			keyStart := d.offset
 			if anyKeys {
-				decoded, err := d.decodeAnyMapKey()
+				decoded, err := d.decodeAny(true)
 				if err != nil {
 					return err
 				}
 				key.Set(reflect.ValueOf(decoded))
 			} else if keyAt != nil {
-				if keyDescriptorDepth > d.options.MaxDepth {
-					return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
+				if err := d.takeHead(keyHead, keyDescriptorDepth, keyType); err != nil {
+					return err
 				}
-				if !bytes.HasPrefix(d.data[d.offset:], keyHead) {
-					return d.errorf("wire type does not match target %s (expected type bytes % X)", keyType, keyHead)
-				}
-				d.offset += len(keyHead)
 				if err := keyAt(d, keyPointer); err != nil {
 					return err
 				}
-			} else if err := keyPlan.full(d, key); err != nil {
+			} else if err := keyPlan.full.value(d, key); err != nil {
 				return err
 			}
 			keyBytes := d.data[keyStart:d.offset]
@@ -915,22 +735,22 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 				return err
 			}
 			previous = keyBytes
+
+			// SetMapIndex does not copy pointees, so reusing an embedded pointer or hook receiver would mutate the previous entry.
+			value.SetZero()
 			if valueAt != nil {
-				if valueDescriptorDepth > d.options.MaxDepth {
-					return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
+				if err := d.takeHead(valueHead, valueDescriptorDepth, elementType); err != nil {
+					return err
 				}
-				if !bytes.HasPrefix(d.data[d.offset:], valueHead) {
-					return d.errorf("wire type does not match target %s (expected type bytes % X)", elementType, valueHead)
-				}
-				d.offset += len(valueHead)
 				if err := valueAt(d, valuePointer); err != nil {
 					return err
 				}
-			} else if err := valuePlan.full(d, value); err != nil {
+			} else if err := valuePlan.full.value(d, value); err != nil {
 				return err
 			}
 			m.SetMapIndex(key, value)
 		}
+
 		d.depth--
 		v.Set(m)
 		return nil
@@ -940,24 +760,26 @@ func buildDecodeMapPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFun
 type decodeField struct {
 	display string
 	key     []byte
-	// prefix is the field's key plus its type head — the exact bytes a
-	// message with this schema and no unknown keys carries. Empty when the
-	// field type has no static head (any, Raw).
+	// prefix combines the key and static head, or stays empty for headless fields.
 	prefix          []byte
 	descriptorDepth int
-	offset          uintptr
-	steps           []structFieldStep
-	hasPointer      bool
-	// at decodes the field payload at its address; full additionally checks
-	// the type head (or reads the descriptor itself for headless types).
+
+	offset uintptr
+	steps  []structFieldStep // Only needed for paths through embedded pointers.
+
+	// full checks the head as well as decoding the payload.
 	at   decodePointerFunc
 	full decodePointerFunc
 }
 
 func (f *decodeField) pointer(base unsafe.Pointer) unsafe.Pointer {
-	if !f.hasPointer {
+	if f.steps == nil {
 		return unsafe.Add(base, f.offset)
 	}
+	return f.embeddedPointer(base)
+}
+
+func (f *decodeField) embeddedPointer(base unsafe.Pointer) unsafe.Pointer {
 	for _, step := range f.steps {
 		base = unsafe.Add(base, step.offset)
 		if !step.pointer {
@@ -971,60 +793,51 @@ func (f *decodeField) pointer(base unsafe.Pointer) unsafe.Pointer {
 	return base
 }
 
-func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decodeFunc, error) {
+func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decodePointerFunc, error) {
 	fields, err := structFields(t)
 	if err != nil {
 		return nil, err
 	}
+
 	decodeFields := make([]decodeField, len(fields))
 	canFast := true
 	for i, field := range fields {
 		fieldType := field.steps[len(field.steps)-1].typ
 		plan := planFor(fieldType)
-		at, _ := buildDecodePayloadAt(fieldType, planFor)
-		if at == nil {
-			at = func(d *decodeState, p unsafe.Pointer) error {
-				return plan.payload(d, reflect.NewAt(fieldType, p).Elem())
-			}
+		if plan.err != nil {
+			return nil, plan.err
+		}
+
+		full := plan.full.at
+		if full == nil {
+			// Recursive plans may still be under construction.
+			full = func(d *decodeState, ptr unsafe.Pointer) error { return plan.full.at(d, ptr) }
 		}
 		decodeFields[i] = decodeField{
 			display:         field.display,
 			key:             field.key,
 			descriptorDepth: len(plan.head) - 1,
-			steps:           field.steps,
-			at:              at,
+			at:              plan.payload.at,
+			full:            full,
 		}
+
 		for _, step := range field.steps {
-			decodeFields[i].offset += step.offset
-			decodeFields[i].hasPointer = decodeFields[i].hasPointer || step.pointer
-		}
-		if plan.head == nil {
-			canFast = false
-			decodeFields[i].full = func(d *decodeState, p unsafe.Pointer) error {
-				return plan.full(d, reflect.NewAt(fieldType, p).Elem())
+			if step.pointer {
+				decodeFields[i].steps = field.steps
+				break
 			}
+			decodeFields[i].offset += step.offset
+		}
+
+		if plan.head == nil || plan.payload.at == nil {
+			canFast = false
 			continue
 		}
-		head, err := descriptorFor(fieldType)
-		if err != nil {
-			return nil, err
-		}
-		decodeFields[i].prefix = append(append([]byte(nil), field.key...), head...)
-		decodeFields[i].full = func(d *decodeState, p unsafe.Pointer) error {
-			if decodeFields[i].descriptorDepth > d.options.MaxDepth {
-				return d.errorf("descriptor nesting exceeds depth limit %d", d.options.MaxDepth)
-			}
-			if !bytes.HasPrefix(d.data[d.offset:], head) {
-				return d.errorf("wire type does not match target %s (expected type bytes % X)", fieldType, head)
-			}
-			d.offset += len(head)
-			return at(d, p)
-		}
+		decodeFields[i].prefix = append(append([]byte(nil), field.key...), plan.head...)
 	}
-	// Linear merge (RFC §9.1): wire keys and schema keys are both in canonical
-	// order, so one forward scan classifies every key as matched, unknown
-	// (skip or reject), or evidence of a missing schema field.
-	return func(d *decodeState, v reflect.Value) error {
+
+	// Canonical wire and schema key order lets one forward scan detect missing and unknown fields (RFC §9.1).
+	return func(d *decodeState, base unsafe.Pointer) error {
 		count, err := d.readLength(d.options.MaxElements, "element count")
 		if err != nil {
 			return err
@@ -1035,11 +848,8 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 		if err := d.enter(); err != nil {
 			return err
 		}
-		base := v.Addr().UnsafePointer()
-		// Fast path: a message with exactly the schema's fields matches each
-		// precomputed key+head prefix in order, which also proves key
-		// validity, ordering, and uniqueness. Any mismatch rewinds to the
-		// general merge, which re-decodes already-written fields identically.
+
+		// Matching every key and head in order proves key validity and uniqueness; a mismatch requires replay from the start.
 		if canFast && count == len(decodeFields) {
 			start := d.offset
 			totalElements := d.totalElements
@@ -1065,6 +875,7 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 				return nil
 			}
 		}
+
 		fieldIndex := 0
 		var previous []byte
 		for range count {
@@ -1073,7 +884,7 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 				return err
 			}
 			previous = key
-			for fieldIndex < len(decodeFields) && bytes.Compare(decodeFields[fieldIndex].key, key) < 0 {
+			if fieldIndex < len(decodeFields) && bytes.Compare(decodeFields[fieldIndex].key, key) < 0 {
 				return d.errorf("missing field %s", decodeFields[fieldIndex].display)
 			}
 			if fieldIndex < len(decodeFields) && bytes.Equal(decodeFields[fieldIndex].key, key) {
@@ -1094,10 +905,159 @@ func buildDecodeStructPayload(t reflect.Type, planFor decodePlanForFunc) (decode
 				}
 			}
 		}
+
 		if fieldIndex < len(decodeFields) {
 			return d.errorf("missing field %s", decodeFields[fieldIndex].display)
 		}
 		d.depth--
 		return nil
 	}, nil
+}
+
+func (d *decodeState) materializeBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return []byte{}
+	}
+	if d.options.AliasBytes {
+		return b
+	}
+
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}
+
+func (d *decodeState) readBytes() ([]byte, error) {
+	n, err := d.readLength(d.options.MaxByteLength, "byte length")
+	if err != nil {
+		return nil, err
+	}
+	if err := d.need(n); err != nil {
+		return nil, err
+	}
+	return d.takeBytes(n), nil
+}
+
+// takeBytes consumes a previously validated length without exposing later bytes.
+func (d *decodeState) takeBytes(n int) []byte {
+	start := d.offset
+	d.offset += n
+	return d.data[start:d.offset:d.offset]
+}
+
+func (d *decodeState) beginVariableSlice() (int, error) {
+	count, err := d.readLength(d.options.MaxElements, "element count")
+	if err != nil {
+		return 0, err
+	}
+	if err := d.chargeElements(count); err != nil {
+		return 0, err
+	}
+	if count > len(d.data)-d.offset {
+		return 0, d.errorf("truncated: %d elements cannot fit in %d remaining bytes", count, len(d.data)-d.offset)
+	}
+	if err := d.enter(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func decodeStrings(d *decodeState, ptr unsafe.Pointer) error {
+	count, err := d.beginVariableSlice()
+	if err != nil {
+		return err
+	}
+
+	// Validate lengths and UTF-8 before allocating because the second pass replays only lengths.
+	start, total := d.offset, 0
+	for range count {
+		b, err := d.readString()
+		if err != nil {
+			return err
+		}
+		total += len(b)
+	}
+
+	d.offset = start
+	var backing []byte
+	// Large totals copy separately so one retained string does not pin the rest.
+	if total <= maxSharedStringBytes {
+		backing = make([]byte, total)
+	}
+
+	out := make([]string, count)
+	for i := range out {
+		length, ok := d.readVLQByte()
+		if !ok {
+			length, err = d.readVLQMulti()
+			if err != nil {
+				return err
+			}
+		}
+		b := d.takeBytes(int(length))
+		n := len(b)
+		if backing == nil {
+			out[i] = string(b)
+		} else if n > 0 {
+			copy(backing, b)
+			out[i] = unsafe.String(&backing[0], n)
+			backing = backing[n:]
+		}
+	}
+
+	d.depth--
+	*(*[]string)(ptr) = out
+	return nil
+}
+
+func decodeByteSlices(d *decodeState, ptr unsafe.Pointer) error {
+	count, err := d.beginVariableSlice()
+	if err != nil {
+		return err
+	}
+
+	// Validate every length before allocating the slice headers in either mode.
+	start, total := d.offset, 0
+	for range count {
+		b, err := d.readBytes()
+		if err != nil {
+			return err
+		}
+		total += len(b)
+	}
+
+	d.offset = start
+	var backing []byte
+	if !d.options.AliasBytes && total <= maxSharedBytes {
+		backing = make([]byte, total)
+	}
+
+	out := make([][]byte, count)
+	for i := range out {
+		length, ok := d.readVLQByte()
+		if !ok {
+			length, err = d.readVLQMulti()
+			if err != nil {
+				return err
+			}
+		}
+		b := d.takeBytes(int(length))
+		n := len(b)
+		switch {
+		case n == 0:
+			out[i] = []byte{}
+		case d.options.AliasBytes:
+			out[i] = b
+		case backing != nil:
+			out[i] = backing[:n:n]
+			copy(out[i], b)
+			backing = backing[n:]
+		default:
+			out[i] = d.materializeBytes(b)
+		}
+	}
+
+	d.depth--
+	*(*[][]byte)(ptr) = out
+	return nil
 }

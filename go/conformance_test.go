@@ -17,32 +17,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The conformance suite consumes testdata/vectors.json (see tests/README.md):
-// every valid vector must encode to exactly its hex and decode back to its
-// value; every invalid vector must be rejected outright; every limits vector
-// must be accepted under its maxDepth exactly when it is marked valid.
+// The shared testdata/vectors.json corpus defines canonical encodings and depth limits (see tests/README.md).
+type vectorCase struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Hex         string `json:"hex"`
+}
 
 type vectorDocument struct {
 	Revision int `json:"revision"`
 	Valid    []struct {
-		Name        string     `json:"name"`
-		Description string     `json:"description"`
-		Value       vectorNode `json:"value"`
-		Hex         string     `json:"hex"`
+		vectorCase
+		Value vectorNode `json:"value"`
 	} `json:"valid"`
 	Invalid []struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Hex         string `json:"hex"`
-		Error       string `json:"error"`
+		vectorCase
+		Error string `json:"error"`
 	} `json:"invalid"`
 	Limits []struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Hex         string `json:"hex"`
-		MaxDepth    int    `json:"maxDepth"`
-		Valid       bool   `json:"valid"`
+		vectorCase
+		MaxDepth int  `json:"maxDepth"`
+		Valid    bool `json:"valid"`
 	} `json:"limits"`
+
 	VLQ struct {
 		Valid []struct {
 			Value string `json:"value"`
@@ -74,8 +71,10 @@ type vectorNode struct {
 
 func loadVectors(t *testing.T) vectorDocument {
 	t.Helper()
+
 	raw, err := os.ReadFile("testdata/vectors.json")
 	require.NoError(t, err)
+
 	var document vectorDocument
 	require.NoError(t, json.Unmarshal(raw, &document))
 	require.Equal(t, 1, document.Revision)
@@ -84,9 +83,7 @@ func loadVectors(t *testing.T) vectorDocument {
 
 func spacedHexBytes(t *testing.T, spaced string) []byte {
 	t.Helper()
-	if spaced == "" {
-		return []byte{}
-	}
+
 	b, err := hex.DecodeString(strings.ReplaceAll(spaced, " ", ""))
 	require.NoError(t, err)
 	return b
@@ -114,10 +111,9 @@ var vectorScalarTypes = map[string]reflect.Type{
 	"uuid":      reflect.TypeFor[uuid.UUID](),
 }
 
-// vectorGoType maps a vector type node to the Go type this implementation
-// uses for it: options are pointers, typed arrays are typed slices.
 func vectorGoType(t *testing.T, node *vectorNode) reflect.Type {
 	t.Helper()
+
 	switch node.Type {
 	case "option":
 		return reflect.PointerTo(vectorGoType(t, node.InnerType))
@@ -130,11 +126,12 @@ func vectorGoType(t *testing.T, node *vectorNode) reflect.Type {
 	}
 }
 
-// vectorGoValue builds the Go value a vector node describes.
 func vectorGoValue(t *testing.T, node *vectorNode) reflect.Value {
 	t.Helper()
+
 	typ := vectorGoType(t, node)
 	v := reflect.New(typ).Elem()
+
 	switch node.Type {
 	case "bool":
 		var b bool
@@ -168,9 +165,6 @@ func vectorGoValue(t *testing.T, node *vectorNode) reflect.Value {
 		require.NotNil(t, node.ValueHex)
 		b, err := hex.DecodeString(*node.ValueHex)
 		require.NoError(t, err)
-		if b == nil {
-			b = []byte{}
-		}
 		v.SetBytes(b)
 	case "option":
 		if string(node.Value) != "null" {
@@ -222,12 +216,14 @@ func vectorGoValue(t *testing.T, node *vectorNode) reflect.Value {
 	default:
 		t.Fatalf("unknown vector type %q", node.Type)
 	}
+
 	return v
 }
 
 func TestConformance_VectorsMatchRepository(t *testing.T) {
 	moduleVectors, err := os.ReadFile("testdata/vectors.json")
 	require.NoError(t, err)
+
 	repositoryVectors, err := os.ReadFile("../tests/vectors.json")
 	if os.IsNotExist(err) {
 		t.Skip("repository vectors are not present in the published module")
@@ -254,8 +250,10 @@ func TestConformance_ValidDecode(t *testing.T) {
 		t.Run(tt.Name, func(t *testing.T) {
 			data := spacedHexBytes(t, tt.Hex)
 			require.NoError(t, Validate(data), tt.Description)
+
 			target := reflect.New(vectorGoType(t, &tt.Value))
 			require.NoError(t, Unmarshal(data, target.Interface()))
+
 			got := target.Elem().Interface()
 			switch want := vectorGoValue(t, &tt.Value).Interface().(type) {
 			case float32:
@@ -275,6 +273,7 @@ func TestConformance_ValidDecodeAny(t *testing.T) {
 		t.Run(tt.Name, func(t *testing.T) {
 			var got any
 			require.NoError(t, Unmarshal(spacedHexBytes(t, tt.Hex), &got))
+
 			// Decoding into any must round-trip byte-identically (RFC §9.4).
 			reencoded, err := Marshal(got)
 			require.NoError(t, err)
@@ -299,6 +298,7 @@ func TestConformance_Invalid(t *testing.T) {
 func TestConformance_Limits(t *testing.T) {
 	document := loadVectors(t)
 	require.NotEmpty(t, document.Limits)
+
 	for _, tt := range document.Limits {
 		t.Run(tt.Name, func(t *testing.T) {
 			data := spacedHexBytes(t, tt.Hex)
@@ -311,11 +311,12 @@ func TestConformance_Limits(t *testing.T) {
 					assert.Error(t, err, "%s: %s", operation, tt.Description)
 				}
 			}
+
 			check(decoder.Validate(data), "Validate")
 			var decoded any
 			check(decoder.Unmarshal(data, &decoded), "Unmarshal")
-			// The encoder applies the same rule: a value decoded without the
-			// limit re-encodes under it exactly when the bytes are valid.
+
+			// The same depth limit must accept exactly the same values in both directions.
 			require.NoError(t, UnmarshalOptions{MaxDepth: 64}.Unmarshal(data, &decoded))
 			encoder := MarshalOptions{MaxDepth: tt.MaxDepth}
 			encoded, err := encoder.Marshal(decoded)
@@ -323,6 +324,7 @@ func TestConformance_Limits(t *testing.T) {
 			if tt.Valid {
 				assert.Equal(t, data, encoded)
 			}
+
 			_, err = encoder.Marshal(Raw(data))
 			check(err, "Marshal(Raw)")
 		})
@@ -330,6 +332,13 @@ func TestConformance_Limits(t *testing.T) {
 }
 
 func TestConformance_VLQ(t *testing.T) {
+	readVLQ := func(d *decodeState) (uint64, error) {
+		if n, ok := d.readVLQByte(); ok {
+			return n, nil
+		}
+		return d.readVLQMulti()
+	}
+
 	document := loadVectors(t)
 	for _, tt := range document.VLQ.Valid {
 		t.Run(fmt.Sprintf("valid-%s", tt.Value), func(t *testing.T) {
@@ -338,16 +347,17 @@ func TestConformance_VLQ(t *testing.T) {
 			expected := spacedHexBytes(t, tt.Hex)
 			assert.Equal(t, expected, appendVLQ(nil, n))
 			d := &decodeState{data: expected, options: UnmarshalOptions{}.resolved()}
-			got, err := d.readVLQ()
+			got, err := readVLQ(d)
 			require.NoError(t, err)
 			assert.Equal(t, n, got)
 			assert.Equal(t, len(expected), d.offset, "VLQ must consume exactly its bytes")
 		})
 	}
+
 	for _, tt := range document.VLQ.Invalid {
 		t.Run("invalid-"+strings.ReplaceAll(tt.Hex, " ", ""), func(t *testing.T) {
 			d := &decodeState{data: spacedHexBytes(t, tt.Hex), options: UnmarshalOptions{}.resolved()}
-			_, err := d.readVLQ()
+			_, err := readVLQ(d)
 			assert.Error(t, err, tt.Description)
 		})
 	}

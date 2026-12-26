@@ -22,7 +22,10 @@
 // struct's key space; a tagged embedded field encodes under its tag.
 //
 // MarshalOptions limits encoding depth; UnmarshalOptions configures decoding
-// limits and unknown-key handling. Marshal, MarshalAppend, Unmarshal,
+// limits, unknown-key handling, and optional input sharing via AliasBytes.
+// A Planner owns reusable plans. CompileEncoder and CompileDecoder validate
+// a type up front and return reusable handles for it.
+// Marshal, MarshalAppend, Unmarshal,
 // Validate, and the methods of both option types are safe for concurrent use.
 package sef
 
@@ -56,6 +59,9 @@ func (k BytesKey) Bytes() []byte {
 // The options never change the bytes produced for a value; they only decide
 // whether it is accepted.
 type MarshalOptions struct {
+	// Planner selects the plan cache. Nil uses the package default.
+	Planner *Planner
+
 	// MaxDepth bounds value nesting and type descriptor nesting with the same
 	// accounting as UnmarshalOptions.MaxDepth (RFC §10.2.1), so output produced
 	// under MaxDepth N is accepted by a decoder with MaxDepth N as far as depth
@@ -81,10 +87,17 @@ func (o MarshalOptions) resolvedMaxDepth() int {
 
 // UnmarshalOptions configures decoding. The zero value uses the defaults below.
 type UnmarshalOptions struct {
+	// Planner selects the plan cache. Nil uses the package default.
+	Planner *Planner
+
+	// AliasBytes lets []byte and Raw share the input with capacity limited to
+	// their length. Do not reuse the input while retaining decoded bytes.
+	AliasBytes bool
 	// RejectUnknownKeys makes struct decoding fail on map keys not present
 	// in the target struct. The default (false) skips them after validation
 	// (RFC §9.1 ignore mode).
 	RejectUnknownKeys bool
+
 	// MaxDepth bounds value nesting and type descriptor nesting (RFC §10.2.1).
 	// Maps (including structs), typed arrays, unions, and options (Some or
 	// None) each add one level; a value head may hold at most MaxDepth option
@@ -99,6 +112,8 @@ type UnmarshalOptions struct {
 	// Default 67,108,864 (64 MiB).
 	MaxByteLength int
 }
+
+var errDecodeTarget = errors.New("sef: decode target must be a non-nil pointer")
 
 const defaultMaxDepth = 32
 
@@ -119,6 +134,7 @@ func (o UnmarshalOptions) validate() error {
 }
 
 func (o UnmarshalOptions) resolved() UnmarshalOptions {
+	o.Planner = plannerOrDefault(o.Planner)
 	if o.MaxDepth == 0 {
 		o.MaxDepth = defaultMaxDepth
 	}
@@ -135,10 +151,11 @@ func (o UnmarshalOptions) resolved() UnmarshalOptions {
 	if o.MaxByteLength == 0 {
 		o.MaxByteLength = 64 << 20
 	}
+
 	return o
 }
 
-// An EncodeError reports a value or Go type that cannot be encoded as SEF.
+// EncodeError reports a value or Go type that cannot be encoded as SEF.
 type EncodeError struct {
 	Message string
 }
@@ -151,7 +168,7 @@ func encodeErrorf(format string, args ...any) error {
 	return &EncodeError{Message: fmt.Sprintf(format, args...)}
 }
 
-// A DecodeError reports why an input is not a valid SEF message, and the byte
+// DecodeError reports why an input is not a valid SEF message, and the byte
 // offset at which decoding failed.
 type DecodeError struct {
 	Offset  int
@@ -173,15 +190,22 @@ func (o MarshalOptions) Marshal(v any) ([]byte, error) {
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
+	if out, ok, err := appendScalar(nil, v); ok {
+		return out, err
+	}
 	if v == nil {
 		return nil, encodeErrorf("sef: cannot encode nil: absence must be a typed nil pointer (option)")
 	}
+
 	e := getEncodeState()
 	defer putEncodeState(e)
+	e.planner = plannerOrDefault(o.Planner)
 	e.maxDepth = o.resolvedMaxDepth()
+
 	if err := encodeValue(e, reflect.ValueOf(v)); err != nil {
 		return nil, err
 	}
+
 	return slices.Clone(e.buf), nil
 }
 
@@ -198,11 +222,17 @@ func (o MarshalOptions) MarshalAppend(dst []byte, v any) ([]byte, error) {
 	if err := o.validate(); err != nil {
 		return dst, err
 	}
+	if out, ok, err := appendScalar(dst, v); ok {
+		return out, err
+	}
 	if v == nil {
 		return dst, encodeErrorf("sef: cannot encode nil: absence must be a typed nil pointer (option)")
 	}
+
 	e := getEncodeState()
+	e.planner = plannerOrDefault(o.Planner)
 	e.maxDepth = o.resolvedMaxDepth()
+
 	scratch := e.buf
 	e.buf = dst
 	err := encodeValue(e, reflect.ValueOf(v))
@@ -212,6 +242,7 @@ func (o MarshalOptions) MarshalAppend(dst []byte, v any) ([]byte, error) {
 	if err != nil {
 		return dst, err
 	}
+
 	return out, nil
 }
 
@@ -222,26 +253,39 @@ func Unmarshal(data []byte, v any) error {
 	return UnmarshalOptions{}.Unmarshal(data, v)
 }
 
-// Unmarshal decodes a SEF message into v with these options.
+// Unmarshal writes to the non-nil pointer v only after the entire message passes validation.
 func (o UnmarshalOptions) Unmarshal(data []byte, v any) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
+	if ok, err := o.unmarshalScalar(data, v); ok {
+		return err
+	}
+
+	return o.unmarshalPlanned(data, v)
+}
+
+// Keep the pool defer off the stack-only scalar path.
+func (o UnmarshalOptions) unmarshalPlanned(data []byte, v any) error {
 	target := reflect.ValueOf(v)
 	if target.Kind() != reflect.Pointer || target.IsNil() {
-		return errors.New("sef: decode target must be a non-nil pointer")
+		return errDecodeTarget
 	}
-	d := &decodeState{data: data, options: o.resolved()}
+
+	d := getDecodeState(data, o.resolved())
+	defer putDecodeState(d)
 	if len(data) == 0 {
 		return d.errorf("empty input")
 	}
+
 	decoded := reflect.New(target.Type().Elem()).Elem()
-	if err := decodeInto(d, decoded); err != nil {
+	if err := d.options.Planner.decodePlanFor(decoded.Type()).full.value(d, decoded); err != nil {
 		return err
 	}
-	if d.offset != len(data) {
-		return d.errorf("%d trailing bytes after value", len(data)-d.offset)
+	if err := d.finishValue(); err != nil {
+		return err
 	}
+
 	target.Elem().Set(decoded)
 	return nil
 }
@@ -253,10 +297,11 @@ func Validate(data []byte) error {
 	return UnmarshalOptions{}.Validate(data)
 }
 
-// Validate checks data for structural validity with these options.
+// Validate checks one complete message against the decoding limits without materializing values.
 func (o UnmarshalOptions) Validate(data []byte) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
+
 	return (&decodeState{data: data, options: o.resolved()}).validateMessage()
 }
